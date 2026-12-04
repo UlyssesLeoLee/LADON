@@ -154,8 +154,9 @@ pub fn provider_from_env(kind:&str,path:Option<&Path>)->Result<Box<dyn StoragePr
                         Some(dir)=>google_oauth::load_refresh_token(&dir)?,
                         None=>None,
                     };
-                    let refresh=stored.ok_or_else(||anyhow!("Google Drive is not connected"))?;
-                    GoogleDriveProvider::from_sign_in(refresh,folder_id).map_err(|_|anyhow!("Google Drive is not connected"))?
+                    let refresh=stored.ok_or_else(||anyhow!("Google Drive is not connected (no stored sign-in)"))?;
+                    google_oauth::OAuthClient::from_env().map_err(|e|anyhow!("Google Drive is not connected: {e}"))?;
+                    GoogleDriveProvider::from_sign_in(refresh,folder_id).map_err(|_|anyhow!("Google Drive is not connected (refresh failed)"))?
                 }
             };
             Ok(Box::new(provider.set_appdata(appdata)?))

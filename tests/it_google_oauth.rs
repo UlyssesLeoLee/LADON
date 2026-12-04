@@ -168,11 +168,11 @@ fn tc809_provider_token_source() {
 
     assert_eq!(google_oauth::settings_dir().unwrap(), dir.path().to_path_buf());
     let missing = provider_from_env("google_drive", None).err().unwrap();
-    assert_eq!(missing.to_string(), "Google Drive is not connected");
+    assert_eq!(missing.to_string(), "Google Drive is not connected (no stored sign-in)");
 
     std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "   ");
     let blank = provider_from_env("google_drive", None).err().unwrap();
-    assert_eq!(blank.to_string(), "Google Drive is not connected");
+    assert_eq!(blank.to_string(), "Google Drive is not connected (no stored sign-in)");
 
     std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "static-token");
     assert!(provider_from_env("google_drive", None).is_ok());
@@ -192,7 +192,7 @@ fn tc809_stored_sign_in_needs_client_id() {
     google_oauth::save_refresh_token(dir.path(), "stored-refresh-for-test").unwrap();
 
     let without_client = provider_from_env("google_drive", None).err().unwrap();
-    assert_eq!(without_client.to_string(), "Google Drive is not connected");
+    assert_eq!(without_client.to_string(), "Google Drive is not connected: LADON_GOOGLE_CLIENT_ID is not set");
 
     std::env::set_var("LADON_GOOGLE_CLIENT_ID", "id.apps");
     assert!(provider_from_env("google_drive", None).is_ok());

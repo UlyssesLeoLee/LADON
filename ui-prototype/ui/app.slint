@@ -1806,8 +1806,8 @@ export component AppWindow inherits Window {
         // Row context menu (right-click on a file).
         ctx-menu := Rectangle {
             visible: root.menu-open && root.page == 0 && root.section == 0;
-            x: root.width - 548px;
-            y: 190px + (root.menu-row + 1) * 40px;
+            x: max(0px, min(root.width - 236px, root.width - 548px));
+            y: max(190px, min(root.height - 338px, 190px + (root.menu-row + 1) * 40px));
             width: 236px;
             height: 338px;
             background: Palette.surface;
@@ -1869,8 +1869,8 @@ export component AppWindow inherits Window {
         // Windows classic context menu.
         classic-menu := Rectangle {
             visible: root.classic-open && root.page == 0 && root.section == 0;
-            x: root.width - 548px;
-            y: 190px + (root.menu-row + 1) * 40px;
+            x: max(0px, min(root.width - 236px, root.width - 548px));
+            y: max(190px, min(root.height - 252px, 190px + (root.menu-row + 1) * 40px));
             width: 236px;
             height: 252px;
             background: Palette.surface;
