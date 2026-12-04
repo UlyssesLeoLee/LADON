@@ -2,7 +2,7 @@
 
 Source: `ui-prototype/src/lib.rs`
 
-Source-SHA256: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+Source-SHA256: `ccab72bebd4845fd25fe595adeb8cb0f7e8809d89bf87e6ac22db2dce018c367`
 
 ## Test Strategy
 
@@ -13,9 +13,9 @@ Source-SHA256: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
 The other verification lanes of the package are:
 
-- model test lane: `cargo test --lib --no-default-features` (unit tests of `model.rs`, TC-601 to TC-615);
-- kernel test lane: `cargo test --no-default-features --features kernel` (integration tests of `tests/it_slice_a.rs`, TC-620 to TC-645);
-- window build lane: `cargo build --release --bin ladon-gui` (manual Windows 11 tests ST-GUI-01 to ST-GUI-11, TC-650 to TC-660).
+- model test lane: `cargo test --lib --no-default-features` (unit tests of `model.rs` and `fileicon.rs`, TC-601 to TC-615, TC-1004 to TC-1008);
+- kernel test lane: `cargo test --no-default-features --features kernel` (integration tests of `tests/it_slice_a.rs`, `tests/it_settings.rs`, `tests/it_archive_nas.rs`, TC-620 to TC-662 plus `fileicon.rs` unit tests);
+- window build lane: `cargo build --release --bin ladon-gui` (manual Windows 11 tests ST-GUI-01 to ST-GUI-29 and ST-089).
 
 TC-600 covers the two library build lanes. It has no test function.
 

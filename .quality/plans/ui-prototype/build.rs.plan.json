@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "ui-prototype/build.rs",
+  "baseline_source_sha256": "667cf8062e010df419776ac70e6c8eb30265a35f3d1248e6c1ef088971781e53",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/ui-prototype/build.rs.md",
+  "test_design": ".quality/test-design/ui-prototype/build.rs.test.md",
+  "prepared_technical_design_sha256": "6085ca72ea05c185087dd8ff2ce756081a951322ed9820b3ead77f7277d1d25f",
+  "prepared_test_design_sha256": "ee718a0db05872903f5f6da77d51b5dba357066f50565ff1b090fc6d18454916",
+  "prepared_related_design_sha256": {}
+}
