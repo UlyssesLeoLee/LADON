@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "src/winconsole.rs",
+  "baseline_source_sha256": "f02930be9c2ce49610939c7aa9739c0096e06efbb8a6e77ec1294dfc44521bb5",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/src/winconsole.rs.md",
+  "test_design": ".quality/test-design/src/winconsole.rs.test.md",
+  "prepared_technical_design_sha256": "090d745d1a4a7e622f71f817817ae164188b774578c6888e5c1e4aec2c91ef16",
+  "prepared_test_design_sha256": "a7f0f8458b27502d0bc0d07bca3ad820dd1c2d493e6ad10753d54c48363517b5",
+  "prepared_related_design_sha256": {}
+}

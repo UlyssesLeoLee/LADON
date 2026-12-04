@@ -57,6 +57,21 @@ pub mod doctask_cli;
 // ToolHost seam and bounded line reading. It performs no I/O of its own.
 pub mod mcp;
 
-// Document-task MCP tools: the thirteen tools of `ladon mcp-serve`, argument rules, disclosure
+// Document-task MCP tools: the fourteen tools of `ladon mcp-serve`, argument rules, disclosure
 // records, the panic guard and the stdio serve loop.
 pub mod doctask_mcp;
+
+// Edit plans: target verification, byte-level section splicing, diff preview, safe apply (A1-A4),
+// and crash recovery (`doc recover`).
+pub mod doctask_plan;
+
+// Windows console FFI: console mode save/restore, VT/UTF-8 setup, Ctrl+C gate, kill-on-close job,
+// and real-console detection (`GetConsoleMode`). Non-Windows compiles as no-op stubs.
+pub mod winconsole;
+
+// Hermes CLI launcher, preflight checks, managed overlay generation, and session tracking.
+pub mod hermes;
+
+// Interactive and scripted `ladon console`: shared command registry, aliases, inbox, Hermes
+// handoff, and startup reconciliation; holds no database handle across prompt waits.
+pub mod console;

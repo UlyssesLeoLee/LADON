@@ -2,7 +2,7 @@
 
 Source: `ui-prototype/src/lib.rs`
 
-Source-SHA256: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855`
+Source-SHA256: `ccab72bebd4845fd25fe595adeb8cb0f7e8809d89bf87e6ac22db2dce018c367`
 
 ## Responsibility
 
@@ -19,6 +19,7 @@ Source-SHA256: `e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
 The crate root declares exactly these modules:
 
+- `pub mod fileicon;` in every feature set (pure std + Windows Shell FFI helper without Slint dependencies);
 - `pub mod model;` in every feature set;
 - `pub mod app;` only when the `kernel` feature is enabled.
 
@@ -26,8 +27,8 @@ No other item is declared in `lib.rs`. The contract of each module is in its own
 
 The root builds in two library build lanes:
 
-- `cargo build --lib --no-default-features`: the model only;
-- `cargo build --no-default-features --features kernel --lib`: the model and the app.
+- `cargo build --lib --no-default-features`: `fileicon` and `model`;
+- `cargo build --no-default-features --features kernel --lib`: `fileicon`, `model`, and `app`.
 
 ## Change Notes
 

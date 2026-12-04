@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "source": "src/doctask_cli.rs",
-  "baseline_source_sha256": "ab810ef314aa5ae26038d524a4a4fea3c150f908dbce1a601bb5c3be7b0b6ff4",
+  "baseline_source_sha256": "eaa3a0465c1ab3a126bbc6b52755f6510be4907d28063859346e9787611a7e1f",
   "prepared_branch": "fix/compile-errors",
   "technical_design": ".quality/docs/src/doctask_cli.rs.md",
   "test_design": ".quality/test-design/src/doctask_cli.rs.test.md",
-  "prepared_technical_design_sha256": "17c6399e1864ffe7096dd93e3c51b8a591a8226842c079bff2d3ade6fe6f223e",
-  "prepared_test_design_sha256": "c02bb43cb8c0e20c883ca5047761d9842ee320237a709fd01342ceaf0d06303d",
+  "prepared_technical_design_sha256": "2097d78058aa493f9cc23883d8e3abbe1da69d47a94130d1681a3f15b84c1095",
+  "prepared_test_design_sha256": "fa265328f3316a373fe619f789c96f2c279199814dc8ce612ee24f72d17f65f0",
   "prepared_related_design_sha256": {}
 }
