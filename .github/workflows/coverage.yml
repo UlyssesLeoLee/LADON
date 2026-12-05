@@ -3,7 +3,9 @@ name: Coverage
 on:
   push:
     branches:
-      - fix/compile-errors
+      - main
+      - dev
+      - 'release/*'
   pull_request:
 
 permissions:
