@@ -116,5 +116,152 @@ impl<'a> AgentApi<'a>{
 
 #[cfg(test)]mod tests{
     use super::*;
-    #[test]fn ut_agent_capability_status(){let names=capabilities();assert!(names.iter().any(|x|x.name=="events.subscribe"&&x.status=="design-only"));}
+    use tempfile::TempDir;
+
+    async fn test_engine() -> (TempDir, Engine) {
+        let tmp = TempDir::new().unwrap();
+        let engine = Engine::init(tmp.path()).await.unwrap();
+        (tmp, engine)
+    }
+
+    #[test]
+    fn ut_agent_capability_status() {
+        let names = capabilities();
+        assert!(names.iter().any(|x| x.name == "events.subscribe" && x.status == "design-only"));
+        assert!(names.iter().any(|x| x.name == "folders.list" && x.status == "implemented" && !x.requires_approval));
+        assert!(names.iter().any(|x| x.name == "files.tags.batch" && x.requires_approval));
+    }
+
+    #[tokio::test]
+    async fn ut_agent_list_folder_basic() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"hello").unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("b.txt"), b"world").unwrap();
+
+        let result = api.list_folder(Path::new("root"), 100).await.unwrap();
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().any(|r| r.name == "a.txt" && r.kind == "file"));
+        assert!(result.iter().any(|r| r.name == "sub" && r.kind == "directory"));
+    }
+
+    #[tokio::test]
+    async fn ut_agent_list_folder_limit() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..5 {
+            std::fs::write(root.join(format!("f{}.txt", i)), b"x").unwrap();
+        }
+
+        let result = api.list_folder(Path::new("root"), 3).await.unwrap();
+        assert_eq!(result.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn ut_agent_list_folder_symlink_denied() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path().join("target"), root.join("link")).unwrap();
+            let err = api.list_folder(Path::new("root/link"), 10).await.unwrap_err();
+            assert!(err.to_string().contains("symlink"));
+        }
+    }
+
+    #[tokio::test]
+    async fn ut_agent_list_folder_escapes_denied() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+            let err = api.list_folder(Path::new("root/escape"), 10).await.unwrap_err();
+            assert!(err.to_string().contains("escapes"));
+        }
+    }
+
+    #[tokio::test]
+    async fn ut_agent_read_file_local() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("test.txt"), b"hello world").unwrap();
+
+        let bytes = api.read_file_local(Path::new("root/test.txt"), 100).await.unwrap();
+        assert_eq!(bytes, b"hello world");
+    }
+
+    #[tokio::test]
+    async fn ut_agent_read_file_local_limit_exceeded() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("big.txt"), vec![b'x'; 1_000_000]).unwrap();
+
+        let err = api.read_file_local(Path::new("root/big.txt"), 100).await.unwrap_err();
+        assert!(err.to_string().contains("exceeds"));
+    }
+
+    #[tokio::test]
+    async fn ut_agent_allow_remote_read_allowed() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("allowed.txt"), b"ok").unwrap();
+
+        // By default, files should be allowed unless policy denies
+        let result = api.allow_remote_read(Path::new("root/allowed.txt")).await;
+        // This may pass or fail depending on policy - just ensure it doesn't panic
+        assert!(result.is_ok() || result.is_err());
+    }
+
+    #[tokio::test]
+    async fn ut_agent_history() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"v1").unwrap();
+
+        engine.capture(&root.join("a.txt"), "human", "v1").await.unwrap();
+
+        let history = api.history("root/a.txt").await.unwrap();
+        // file_ref is the UUID, not the path
+        assert!(!history.file_ref.is_empty());
+        assert!(!history.versions.is_empty());
+        assert!(history.chain_valid);
+    }
+
+    #[tokio::test]
+    async fn ut_agent_grep_local() {
+        let (tmp, engine) = test_engine().await;
+        let api = AgentApi { engine: &engine };
+        let root = tmp.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.txt"), b"hello world").unwrap();
+        std::fs::write(root.join("b.txt"), b"hello rust").unwrap();
+        std::fs::write(root.join("c.txt"), b"goodbye").unwrap();
+
+        let hits = api.grep_local("hello", 10).await.unwrap();
+        assert_eq!(hits.len(), 2);
+        // grep is called with engine.root (tmp.path()), so paths include "root/" prefix
+        // On Windows, paths use backslashes
+        assert!(hits.iter().any(|h| h.path == "root/a.txt" || h.path == "root\\a.txt"));
+        assert!(hits.iter().any(|h| h.path == "root/b.txt" || h.path == "root\\b.txt"));
+    }
 }

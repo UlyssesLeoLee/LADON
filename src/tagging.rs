@@ -76,4 +76,40 @@ mod tests{
  use super::*;
  #[test]fn ut_tag_01_heuristic(){assert!(heuristic_tags("requirements.md","要件定義").contains(&"requirements".into()));}
  #[test]fn ut_tag_02_localhost(){assert!(local_endpoint("http://localhost:11434/v1/chat/completions").unwrap());assert!(!local_endpoint("https://api.openai.com/v1/chat/completions").unwrap());}
+
+ #[test]
+ fn ut_tag_03_heuristic_multiple_matches() {
+     let tags = heuristic_tags("src/main.rs", "fn main() { println!(\"hello\"); }");
+     assert!(tags.contains(&"rust".to_string()));
+ }
+
+ #[test]
+ fn ut_tag_04_heuristic_case_insensitive() {
+     let tags = heuristic_tags("REQUIREMENTS.md", "REQUIREMENT SPEC");
+     assert!(tags.contains(&"requirements".to_string()));
+ }
+
+ #[test]
+ fn ut_tag_05_heuristic_no_matches() {
+     let tags = heuristic_tags("random.txt", "no keywords here");
+     assert!(tags.is_empty());
+ }
+
+ #[test]
+ fn ut_tag_06_heuristic_nema() {
+     let tags = heuristic_tags("spec.nema", "node-edge 5w1h");
+     assert!(tags.contains(&"nema".to_string()));
+ }
+
+ #[test]
+ fn ut_tag_07_local_endpoint_ipv6() {
+     assert!(local_endpoint("http://[::1]:11434/v1/chat/completions").unwrap());
+     assert!(local_endpoint("http://127.0.0.1:11434/v1/chat/completions").unwrap());
+ }
+
+ #[test]
+ fn ut_tag_08_local_endpoint_rejects_non_http() {
+     assert!(local_endpoint("ws://localhost:11434").is_err());
+     assert!(local_endpoint("ftp://localhost:21").is_err());
+ }
 }

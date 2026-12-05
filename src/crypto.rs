@@ -47,6 +47,10 @@ pub fn open(payload: &[u8], key: &[u8; 32], expected_hash: &str) -> Result<Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    static KEY_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn ut_crypto_01_roundtrip() {
         let key=[2u8;32]; let input=b"sensitive content 123";
@@ -64,5 +68,40 @@ mod tests {
     fn ut_crypto_03_digest_validation() {
         assert!(is_digest(&digest(b"abc")));
         assert!(!is_digest("../../windows"));
+    }
+
+    #[test]
+    fn ut_crypto_04_load_archive_key_valid() {
+        let _guard = KEY_LOCK.lock().unwrap();
+        std::env::set_var("LADON_ARCHIVE_KEY_HEX", "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+        let key = load_archive_key().unwrap();
+        assert_eq!(key, [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31]);
+        std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+    }
+
+    #[test]
+    fn ut_crypto_05_load_archive_key_missing() {
+        let _guard = KEY_LOCK.lock().unwrap();
+        std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+        let err = load_archive_key().unwrap_err();
+        assert!(err.to_string().contains("LADON_ARCHIVE_KEY_HEX required"));
+    }
+
+    #[test]
+    fn ut_crypto_06_load_archive_key_invalid_hex() {
+        let _guard = KEY_LOCK.lock().unwrap();
+        std::env::set_var("LADON_ARCHIVE_KEY_HEX", "not-hex");
+        let err = load_archive_key().unwrap_err();
+        assert!(err.to_string().contains("hex digits"));
+        std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+    }
+
+    #[test]
+    fn ut_crypto_07_load_archive_key_wrong_length() {
+        let _guard = KEY_LOCK.lock().unwrap();
+        std::env::set_var("LADON_ARCHIVE_KEY_HEX", "000102");
+        let err = load_archive_key().unwrap_err();
+        assert!(err.to_string().contains("32 bytes"));
+        std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
     }
 }
