@@ -1,5 +1,12 @@
 # LADON Explorer Change Log
 
+## 0.1.0 (文档任务版本) — 2026-12-05
+
+- **版本定位**：文档任务版本（非 1.0），包含 WP00–WP20 全部实现
+- **WP00–WP20 完整实现**：文档即任务内核、MCP 服务器、Hermes 受控启动、交互控制台、Windows Shell 文档即任务入口、PE 图标嵌入
+- **质量门禁**：根 crate 全量测试 435 passed / 0 failed；行覆盖率 85.02%（目标 >90%，尚未达标，发布为试用构建）
+- **已知限制**：ST-076–ST-089 手工系统测试需所有者机器真实环境执行；GUI/云端 P0 部分 Deferred/Partial
+
 ## 0.0.4 (WP14–WP20 补充) — 2026-12-03
 
 - **WP14 受控方案与恢复**：补全 `doctask_plan.rs`、`doctask_store.rs`、`doctask_cli.rs`、`doctask_mcp.rs`（`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛），`it_doctask_plan` 10/10 通过。
