@@ -2817,4 +2817,142 @@ mod tests {
         assert!(is_acceptable_kind(EvidenceKind::Report));
         assert!(!is_acceptable_kind(EvidenceKind::Version));
     }
+
+    /// `fail`, `invalid`, `human_only`, `integrity` create errors with correct codes.
+    #[test]
+    fn tc900_error_constructors() {
+        let e1 = fail(ErrorCode::StoreBusy, "msg", "hint");
+        assert_eq!(e1.downcast_ref::<DocError>().unwrap().code, ErrorCode::StoreBusy);
+
+        let e2 = invalid("msg", "hint");
+        assert_eq!(e2.downcast_ref::<DocError>().unwrap().code, ErrorCode::InvalidArg);
+
+        let e3 = human_only();
+        assert_eq!(e3.downcast_ref::<DocError>().unwrap().code, ErrorCode::HumanOnly);
+
+        let e4 = integrity();
+        assert_eq!(e4.downcast_ref::<DocError>().unwrap().code, ErrorCode::Integrity);
+    }
+
+    /// `not_found` creates NotFound error.
+    #[test]
+    fn tc901_not_found_error() {
+        let e = not_found();
+        assert_eq!(e.downcast_ref::<DocError>().unwrap().code, ErrorCode::NotFound);
+    }
+
+    /// `text`, `new_id`, `now`, `handle_of` utilities.
+    #[test]
+    fn tc902_utility_functions() {
+        let v = text("hello");
+        assert_eq!(v, Value::Text("hello".into()));
+
+        let id1 = new_id();
+        let id2 = new_id();
+        assert_ne!(id1, id2);
+        assert!(Uuid::parse_str(&id1).is_ok());
+
+        let ts = now();
+        assert!(chrono::DateTime::parse_from_rfc3339(&ts).is_ok());
+
+        assert_eq!(handle_of(1), "T-1");
+        assert_eq!(handle_of(0), "T-0");
+        assert_eq!(handle_of(999), "T-999");
+    }
+
+    /// `is_acceptable_kind` distinguishes acceptable evidence kinds.
+    #[test]
+    fn tc903_is_acceptable_kind() {
+        assert!(is_acceptable_kind(EvidenceKind::Report));
+        assert!(is_acceptable_kind(EvidenceKind::TestRun));
+        assert!(is_acceptable_kind(EvidenceKind::Note));
+        assert!(!is_acceptable_kind(EvidenceKind::Version));
+        assert!(!is_acceptable_kind(EvidenceKind::Commit));
+        assert!(!is_acceptable_kind(EvidenceKind::AgentChange));
+        assert!(!is_acceptable_kind(EvidenceKind::Waiver));
+    }
+
+    /// `latest_plan` and `latest_live_plan` return correct plans.
+    #[test]
+    fn tc904_latest_plan_functions() {
+        use crate::doctask_model::{PlanRecord, PlanStatus, Risk, EditKind, ActorKind};
+
+        let plans = vec![
+            PlanRecord {
+                id: "p1".into(),
+                task_id: "T-1".into(),
+                plan_no: 1,
+                summary: "s1".into(),
+                rationale: "r1".into(),
+                impact: "i1".into(),
+                risk: Risk::Low,
+                options: vec![],
+                chosen_option: "".into(),
+                edit_kind: EditKind::ReplaceSection,
+                target_file_id: "f1".into(),
+                target_section: "ROOT".into(),
+                new_text: "".into(),
+                expected_version_id: "v1".into(),
+                expected_hash: "h1".into(),
+                result_hash: "".into(),
+                plan_hash: "".into(),
+                status: PlanStatus::Applying,
+                submitted_by_kind: ActorKind::Human,
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+            PlanRecord {
+                id: "p2".into(),
+                task_id: "T-1".into(),
+                plan_no: 2,
+                summary: "s2".into(),
+                rationale: "r2".into(),
+                impact: "i2".into(),
+                risk: Risk::Low,
+                options: vec![],
+                chosen_option: "".into(),
+                edit_kind: EditKind::ReplaceSection,
+                target_file_id: "f1".into(),
+                target_section: "ROOT".into(),
+                new_text: "".into(),
+                expected_version_id: "v2".into(),
+                expected_hash: "h2".into(),
+                result_hash: "".into(),
+                plan_hash: "".into(),
+                status: PlanStatus::Approved,
+                submitted_by_kind: ActorKind::Human,
+                created_at: "2024-01-02T00:00:00Z".into(),
+            },
+            PlanRecord {
+                id: "p3".into(),
+                task_id: "T-2".into(),
+                plan_no: 1,
+                summary: "s3".into(),
+                rationale: "r3".into(),
+                impact: "i3".into(),
+                risk: Risk::Low,
+                options: vec![],
+                chosen_option: "".into(),
+                edit_kind: EditKind::ReplaceSection,
+                target_file_id: "f1".into(),
+                target_section: "ROOT".into(),
+                new_text: "".into(),
+                expected_version_id: "v3".into(),
+                expected_hash: "h3".into(),
+                result_hash: "".into(),
+                plan_hash: "".into(),
+                status: PlanStatus::Applying,
+                submitted_by_kind: ActorKind::Human,
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+        ];
+
+        let latest = latest_plan(&plans, "T-1").unwrap();
+        assert_eq!(latest.id, "p2");
+
+        let live = latest_live_plan(&plans, "T-1").unwrap();
+        assert_eq!(live.id, "p2"); // p2 has highest plan_no and is not Superseded/Rejected
+
+        assert!(latest_plan(&plans, "unknown").is_none());
+        assert!(latest_live_plan(&plans, "unknown").is_none());
+    }
 }

@@ -2350,4 +2350,250 @@ mod tests {
         let invalid = runtime.block_on(serve(dir.path(), "bad id", None));
         assert_eq!(invalid.ok(), Some(1));
     }
+
+    /// `ext_of` extracts extension correctly.
+    #[test]
+    fn tc958_ext_of_various_paths() {
+        assert_eq!(ext_of("file.md"), "md");
+        assert_eq!(ext_of("FILE.MD"), "MD");
+        assert_eq!(ext_of("path/to/file.txt"), "txt");
+        assert_eq!(ext_of("archive.tar.gz"), "gz");
+        assert_eq!(ext_of("noext"), "");
+        assert_eq!(ext_of(".hidden"), "");
+        assert_eq!(ext_of(""), "");
+    }
+
+    /// `is_text` detects valid UTF-8 without NUL.
+    #[test]
+    fn tc959_is_text_utf8_and_nul() {
+        assert!(is_text(b"hello"));
+        assert!(is_text("中文".as_bytes()));
+        assert!(is_text("hello\nworld".as_bytes()));
+        assert!(!is_text(&[0xFF, 0xFE]));
+        assert!(!is_text(b"hello\x00world"));
+        assert!(is_text(b""));
+    }
+
+    /// `is_refused_control` identifies control chars except LF and tab.
+    #[test]
+    fn tc960_is_refused_control() {
+        assert!(is_refused_control('\x00'));
+        assert!(is_refused_control('\x01'));
+        assert!(is_refused_control('\x1F'));
+        assert!(is_refused_control('\x7F'));
+        assert!(!is_refused_control('\n'));
+        assert!(!is_refused_control('\t'));
+        assert!(!is_refused_control('a'));
+        assert!(!is_refused_control('中'));
+        assert!(!is_refused_control(' '));
+    }
+
+    /// `check_field` validates Text, Int, Bool, Choice, ChoiceList, TextList.
+    #[test]
+    fn tc961_check_field_validates_kinds() {
+        use super::{check_field, field, invalid_property, Field, Kind};
+
+        let text_field = field("name", Kind::Text { min: 1, max: 10 }, true, "desc");
+        assert!(check_field(&text_field, &json!("ok")).is_ok());
+        assert_eq!(
+            check_field(&text_field, &json!("")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&text_field, &json!("x".repeat(11))).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&text_field, &json!(123)).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&text_field, &json!("a\x00b")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+
+        let int_field = field("age", Kind::Int { min: 0, max: 100 }, true, "desc");
+        assert!(check_field(&int_field, &json!(50)).is_ok());
+        assert_eq!(
+            check_field(&int_field, &json!(-1)).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&int_field, &json!(101)).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&int_field, &json!("50")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+
+        let bool_field = field("flag", Kind::Bool, true, "desc");
+        assert!(check_field(&bool_field, &json!(true)).is_ok());
+        assert!(check_field(&bool_field, &json!(false)).is_ok());
+        assert_eq!(
+            check_field(&bool_field, &json!("true")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+
+        let choices: &'static [&'static str] = &["a", "b"];
+        let choice_field = field("mode", Kind::Choice(choices), true, "desc");
+        assert!(check_field(&choice_field, &json!("a")).is_ok());
+        assert_eq!(
+            check_field(&choice_field, &json!("c")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+
+        let list_field = field(
+            "items",
+            Kind::ChoiceList {
+                values: choices,
+                max_items: 2,
+            },
+            true,
+            "desc",
+        );
+        assert!(check_field(&list_field, &json!(["a", "b"])).is_ok());
+        assert_eq!(
+            check_field(&list_field, &json!(["a", "c"])).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&list_field, &json!(["a", "b", "c"])).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+
+        let text_list = field(
+            "tags",
+            Kind::TextList {
+                max_items: 3,
+                item_max: 10,
+            },
+            true,
+            "desc",
+        );
+        assert!(check_field(&text_list, &json!(["a", "b"])).is_ok());
+        assert_eq!(
+            check_field(&text_list, &json!(["a\x00"])).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        assert_eq!(
+            check_field(&text_list, &json!(["x".repeat(11)])).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+    }
+
+    /// `fields_of` returns expected fields for each tool.
+    #[test]
+    fn tc962_fields_of_returns_fields() {
+        let fields = fields_of("doc_file_find");
+        assert!(!fields.is_empty());
+        assert!(fields.iter().any(|f| f.name == "limit"));
+
+        let fields2 = fields_of("doc_task_create");
+        assert!(fields2.iter().any(|f| f.name == "file_ref"));
+        assert!(fields2.iter().any(|f| f.name == "section"));
+        assert!(fields2.iter().any(|f| f.name == "title"));
+        assert!(fields2.iter().any(|f| f.name == "description"));
+    }
+
+    /// `description_of` returns non-empty description for each tool.
+    #[test]
+    fn tc963_description_of_returns_desc() {
+        for tool in TOOL_NAMES {
+            let desc = description_of(tool);
+            assert!(!desc.is_empty(), "{tool}");
+        }
+        assert_eq!(description_of("unknown"), "");
+    }
+
+    /// `is_known_tool` returns true for known tools.
+    #[test]
+    fn tc964_is_known_tool() {
+        for tool in TOOL_NAMES {
+            assert!(is_known_tool(tool), "{tool}");
+        }
+        assert!(!is_known_tool("unknown"));
+        assert!(!is_known_tool(""));
+    }
+
+    /// `property` converts Field to JSON schema property.
+    #[test]
+    fn tc965_property_converts_field() {
+        use super::{property, field, Kind};
+        let f = field("name", Kind::Text { min: 1, max: 100 }, true, "A name");
+        let prop = property(&f);
+        assert_eq!(prop["type"], "string");
+        assert_eq!(prop["minLength"], 1);
+        assert_eq!(prop["maxLength"], 100);
+        assert_eq!(prop["description"], "A name");
+    }
+
+    /// `descriptor` builds tool descriptor with correct structure.
+    #[test]
+    fn tc966_descriptor_builds_descriptor() {
+        let desc = descriptor("doc_file_find");
+        assert_eq!(desc["name"], "doc_file_find");
+        assert_eq!(desc["inputSchema"]["type"], "object");
+        assert_eq!(desc["inputSchema"]["additionalProperties"], false);
+        assert!(desc["inputSchema"]["properties"].is_object());
+        assert!(desc["inputSchema"]["required"].is_array());
+    }
+
+    /// `invalid_arg` and `invalid_property` create errors with correct codes.
+    #[test]
+    fn tc967_invalid_arg_and_property() {
+        let err = invalid_arg("msg", "hint");
+        assert_eq!(err.code, ErrorCode::InvalidArg);
+        assert_eq!(err.message_zh, "msg");
+        assert_eq!(err.hint_zh, "hint");
+
+        let err2 = invalid_property("field", "detail");
+        assert_eq!(err2.code, ErrorCode::InvalidArg);
+        assert!(err2.message_zh.contains("field"));
+        assert!(err2.message_zh.contains("detail"));
+    }
+
+    /// Argument parsing helpers: req_str, opt_str, opt_int, int_or, opt_bool, str_list.
+    #[test]
+    fn tc968_argument_helpers() {
+        use super::{req_str, opt_str, opt_int, int_or, opt_bool, str_list};
+        use serde_json::{json, Map};
+
+        let mut args = Map::new();
+        args.insert("name".into(), json!("alice"));
+        args.insert("age".into(), json!(30));
+        args.insert("active".into(), json!(true));
+        args.insert("tags".into(), json!(["a", "b", "c"]));
+
+        assert_eq!(req_str(&args, "name"), "alice");
+        assert_eq!(req_str(&args, "missing"), "");
+
+        assert_eq!(opt_str(&args, "name"), Some("alice"));
+        assert_eq!(opt_str(&args, "missing"), None);
+
+        assert_eq!(opt_int(&args, "age"), Some(30));
+        assert_eq!(opt_int(&args, "missing"), None);
+
+        assert_eq!(int_or(&args, "age", 0), 30);
+        assert_eq!(int_or(&args, "missing", 42), 42);
+
+        assert_eq!(opt_bool(&args, "active"), true);
+        assert_eq!(opt_bool(&args, "missing"), false);
+
+        assert_eq!(str_list(&args, "tags"), vec!["a", "b", "c"]);
+        assert_eq!(str_list(&args, "missing"), Vec::<String>::new());
+    }
+
+    /// `text_result` wraps body with isError and error fields.
+    #[test]
+    fn tc969_text_result_wraps_body() {
+        let ok = text_result(&json!({"data": 1}), false);
+        assert!(ok.get("isError").is_none() || ok["isError"] == json!(false));
+        assert!(ok.get("error").is_none());
+        assert_eq!(ok["content"][0]["type"], "text");
+
+        let err = text_result(&json!({"code": "E_FAIL"}), true);
+        assert_eq!(err["isError"], true);
+        assert!(err.get("error").is_none()); // error field not added, only isError
+    }
 }
