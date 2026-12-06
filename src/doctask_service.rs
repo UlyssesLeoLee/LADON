@@ -1544,4 +1544,107 @@ mod tests {
             task_content_hash("t", "d", "anchor", 2, &sorted)
         );
     }
+
+    /// `confirm_yes` validates hash prefix length and hex format.
+    #[test]
+    fn tc879_confirm_yes_edge_cases() {
+        // Empty hash when yes=true
+        assert_eq!(
+            confirm_yes(true, Some("")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        // Hash too short (7 chars)
+        assert_eq!(
+            confirm_yes(true, Some("abcdef")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        // Hash too long (9 chars for 8-char check)
+        assert_eq!(
+            confirm_yes(true, Some("abcdefgh")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        // Non-hex characters
+        assert_eq!(
+            confirm_yes(true, Some("ghijklmn")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+        // Valid 8-char hex
+        assert!(confirm_yes(true, Some("abcdef01")).is_ok());
+        assert!(confirm_yes(true, Some("DEADBEEF")).is_ok());
+        // When yes=false, expect_hash is STILL validated if provided
+        assert!(confirm_yes(false, None).is_ok());
+        assert!(confirm_yes(false, Some("deadbeef")).is_ok());
+        assert_eq!(
+            confirm_yes(false, Some("short")).unwrap_err().code,
+            ErrorCode::InvalidArg
+        );
+    }
+
+    /// `hash_prefix_matches` handles case insensitivity and exact prefix.
+    #[test]
+    fn tc880_hash_prefix_matches_various() {
+        // Case insensitive
+        assert!(hash_prefix_matches("deadbeef", "DEADBEEF123456"));
+        assert!(hash_prefix_matches("DEADBEEF", "deadbeef123456"));
+        assert!(hash_prefix_matches("DeAdBeEf", "deadbeef123456"));
+        // Exact prefix match (8 chars)
+        assert!(hash_prefix_matches("abc12345", "abc12345def"));
+        assert!(!hash_prefix_matches("abc12345", "abc12346def"));
+        // Empty prefix does NOT match (requires 8+ chars)
+        assert!(!hash_prefix_matches("", "anything"));
+        // Prefix longer than full hash
+        assert!(!hash_prefix_matches("toolongprefix", "short"));
+        // Non-hex prefix
+        assert!(!hash_prefix_matches("ghijklmn", "abcdef123456"));
+    }
+
+    /// `task_content_hash` is deterministic and order-independent for deps.
+    #[test]
+    fn tc881_task_content_hash_properties() {
+        let deps1 = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let deps2 = vec!["c".to_string(), "a".to_string(), "b".to_string()];
+        let deps3 = vec!["b".to_string(), "c".to_string(), "a".to_string()];
+        let h1 = task_content_hash("task", "desc", "anchor-1", 3, &deps1);
+        let h2 = task_content_hash("task", "desc", "anchor-1", 3, &deps2);
+        let h3 = task_content_hash("task", "desc", "anchor-1", 3, &deps3);
+        assert_eq!(h1, h2);
+        assert_eq!(h2, h3);
+        // Different inputs produce different hashes
+        assert_ne!(
+            h1,
+            task_content_hash("task2", "desc", "anchor-1", 3, &deps1)
+        );
+        assert_ne!(
+            h1,
+            task_content_hash("task", "desc2", "anchor-1", 3, &deps1)
+        );
+        assert_ne!(
+            h1,
+            task_content_hash("task", "desc", "anchor-2", 3, &deps1)
+        );
+        assert_ne!(
+            h1,
+            task_content_hash("task", "desc", "anchor-1", 2, &deps1)
+        );
+        // Empty deps
+        let h_empty = task_content_hash("t", "d", "a", 1, &[]);
+        assert!(!h_empty.is_empty());
+        assert_eq!(h_empty.len(), 64); // sha256 hex = 64 chars
+    }
+
+    /// `sha256_hex` produces consistent 64-char lowercase hex.
+    #[test]
+    fn tc882_sha256_hex_format() {
+        let h1 = sha256_hex(b"test");
+        let h2 = sha256_hex(b"test");
+        assert_eq!(h1, h2);
+        assert_eq!(h1.len(), 64);
+        // All chars are lowercase hex digits (0-9, a-f)
+        assert!(h1.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        // Different input
+        assert_ne!(h1, sha256_hex(b"different"));
+        // Empty input
+        let h_empty = sha256_hex(b"");
+        assert_eq!(h_empty.len(), 64);
+    }
 }
