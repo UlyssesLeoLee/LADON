@@ -1921,4 +1921,324 @@ mod tests {
         assert_eq!(doc_err2.code, ErrorCode::Integrity);
         assert_eq!(doc_err2.detail, "detail");
     }
+
+    /// `validate_comment_opt` accepts None, Some non-empty, and empty string (min=0).
+    #[test]
+    fn tc976_validate_comment_opt() {
+        assert!(validate_comment_opt(None).is_ok());
+        assert!(validate_comment_opt(Some("valid comment")).is_ok());
+        assert!(validate_comment_opt(Some("  ")).is_ok()); // whitespace is ok
+        // Empty string is valid because min_chars=0
+        assert!(validate_comment_opt(Some("")).is_ok());
+    }
+
+    /// `split_diff_lines` splits unified diff into lines, drops trailing empty line.
+    #[test]
+    fn tc977_split_diff_lines() {
+        let patch = "@@ -1,3 +1,4 @@\n line1\n-line2\n+new line2\n line3\n";
+        let lines = split_diff_lines(patch);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "@@ -1,3 +1,4 @@");
+        assert_eq!(lines[1], " line1");
+        assert_eq!(lines[2], "-line2");
+        assert_eq!(lines[3], "+new line2");
+        assert_eq!(lines[4], " line3");
+
+        // Empty patch
+        let empty = split_diff_lines("");
+        assert!(empty.is_empty());
+
+        // Patch without trailing newline
+        let no_nl = "@@ -1 +1 @@\n-only";
+        let lines2 = split_diff_lines(no_nl);
+        assert_eq!(lines2.len(), 2);
+        assert_eq!(lines2[0], "@@ -1 +1 @@" );
+        assert_eq!(lines2[1], "-only");
+    }
+
+    /// `is_anchor_settled` returns true only for settled anchor states with baseline.
+    #[test]
+    fn tc978_is_anchor_settled() {
+        use crate::doctask_store::TaskRow;
+
+        let make_task = |anchor_state: Option<&str>, baseline_id: Option<&str>| TaskRow {
+            id: "T-1".into(),
+            task_no: 1,
+            file_id: "f1".into(),
+            anchor_id: "H1:Test#1".into(),
+            anchor_section: "Test".into(),
+            base_version_id: "v1".into(),
+            title: "t".into(),
+            description: "d".into(),
+            status: "open".into(),
+            owner: "human".into(),
+            priority: 1,
+            proposal_state: "".into(),
+            visibility: "".into(),
+            source_kind: "".into(),
+            created_by: "human".into(),
+            created_by_kind: "Human".into(),
+            session: "s1".into(),
+            created_at: "2024-01-01T00:00:00Z".into(),
+            updated_at: "2024-01-01T00:00:00Z".into(),
+            closed_at: None,
+            anchor_state: anchor_state.map(|s| s.into()),
+            clause_number: None,
+            baseline_id: baseline_id.map(|s| s.into()),
+        };
+
+        // No baseline -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("valid"), None), None));
+        // Baseline but anchor_state missing -> Orphaned -> not settled
+        assert!(!is_anchor_settled(&make_task(None, Some("B-1")), None));
+        // Baseline + Valid -> settled
+        assert!(is_anchor_settled(&make_task(Some("valid"), Some("B-1")), None));
+        // Baseline + NeedsReview, not reviewed -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("needs_review"), Some("B-1")), None));
+        // Baseline + NeedsReview, reviewed -> settled
+        let review = crate::doctask_store::AnchorReview {
+            id: "H1:Test#1".into(),
+            state: "needs_review".into(),
+            baseline_id: "B-1".into(),
+            current_version_id: "v2".into(),
+            reviewed_version_id: "v2".into(), // reviewed = true
+        };
+        assert!(is_anchor_settled(&make_task(Some("needs_review"), Some("B-1")), Some(&review)));
+        // Baseline + Relocated, not reviewed -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("relocated"), Some("B-1")), None));
+        // Baseline + Relocated, reviewed -> settled
+        let review2 = crate::doctask_store::AnchorReview {
+            id: "H1:Test#1".into(),
+            state: "relocated".into(),
+            baseline_id: "B-1".into(),
+            current_version_id: "v2".into(),
+            reviewed_version_id: "v2".into(),
+        };
+        assert!(is_anchor_settled(&make_task(Some("relocated"), Some("B-1")), Some(&review2)));
+        // Unknown without review -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("unknown"), Some("B-1")), None));
+        // Unknown with review -> settled
+        let review3 = crate::doctask_store::AnchorReview {
+            id: "H1:Test#1".into(),
+            state: "unknown".into(),
+            baseline_id: "B-1".into(),
+            current_version_id: "v2".into(),
+            reviewed_version_id: "v2".into(),
+        };
+        assert!(is_anchor_settled(&make_task(Some("unknown"), Some("B-1")), Some(&review3)));
+        // Other states (Orphaned, Ambiguous, FileMissing, Unchecked) -> not settled even with baseline
+        assert!(!is_anchor_settled(&make_task(Some("orphaned"), Some("B-1")), None));
+        assert!(!is_anchor_settled(&make_task(Some("ambiguous"), Some("B-1")), None));
+        assert!(!is_anchor_settled(&make_task(Some("file_missing"), Some("B-1")), None));
+        assert!(!is_anchor_settled(&make_task(Some("unchecked"), Some("B-1")), None));
+    }
+
+    /// `find_human_task` finds task by handle in a slice.
+    #[test]
+    fn tc979_find_human_task() {
+        use crate::doctask_store::TaskRow;
+
+        let tasks = vec![
+            TaskRow {
+                id: "T-1".into(),
+                task_no: 1,
+                file_id: "f1".into(),
+                anchor_id: "H1:A#1".into(),
+                anchor_section: "A".into(),
+                base_version_id: "v1".into(),
+                title: "Task 1".into(),
+                description: "d".into(),
+                status: "open".into(),
+                owner: "human".into(),
+                priority: 1,
+                proposal_state: "".into(),
+                visibility: "".into(),
+                source_kind: "".into(),
+                created_by: "human".into(),
+                created_by_kind: "Human".into(),
+                session: "s1".into(),
+                created_at: "2024-01-01T00:00:00Z".into(),
+                updated_at: "2024-01-01T00:00:00Z".into(),
+                closed_at: None,
+                anchor_state: None,
+                clause_number: None,
+                baseline_id: None,
+            },
+            TaskRow {
+                id: "T-2".into(),
+                task_no: 2,
+                file_id: "f1".into(),
+                anchor_id: "H1:B#1".into(),
+                anchor_section: "B".into(),
+                base_version_id: "v1".into(),
+                title: "Task 2".into(),
+                description: "d".into(),
+                status: "working".into(),
+                owner: "human".into(),
+                priority: 2,
+                proposal_state: "".into(),
+                visibility: "".into(),
+                source_kind: "".into(),
+                created_by: "human".into(),
+                created_by_kind: "Human".into(),
+                session: "s1".into(),
+                created_at: "2024-01-01T00:00:00Z".into(),
+                updated_at: "2024-01-01T00:00:00Z".into(),
+                closed_at: None,
+                anchor_state: None,
+                clause_number: None,
+                baseline_id: None,
+            },
+        ];
+
+        let found = find_human_task(&tasks, "T-1").unwrap();
+        assert_eq!(found.id, "T-1");
+
+        let found2 = find_human_task(&tasks, "T-2").unwrap();
+        assert_eq!(found2.id, "T-2");
+
+        assert!(find_human_task(&tasks, "T-99").is_err());
+    }
+
+    /// `find_newer_matching_version` selects correct version.
+    #[test]
+    fn tc980_find_newer_matching_version() {
+        use crate::model::VersionRecord;
+        use crate::doctask_model::{PlanRecord, PlanStatus, Risk, EditKind, ActorKind};
+
+        let versions = vec![
+            VersionRecord {
+                id: "v1".into(),
+                file_id: "f1".into(),
+                number: 1,
+                content_hash: "h1".into(),
+                byte_size: 10,
+                sensitive: false,
+                changed_sections: vec![],
+                actor: "human".into(),
+                reason: "".into(),
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+            VersionRecord {
+                id: "v2".into(),
+                file_id: "f1".into(),
+                number: 2,
+                content_hash: "h2".into(),
+                byte_size: 20,
+                sensitive: false,
+                changed_sections: vec![],
+                actor: "human".into(),
+                reason: "".into(),
+                created_at: "2024-01-02T00:00:00Z".into(),
+            },
+            VersionRecord {
+                id: "v3".into(),
+                file_id: "f1".into(),
+                number: 3,
+                content_hash: "h3".into(),
+                byte_size: 30,
+                sensitive: false,
+                changed_sections: vec![],
+                actor: "human".into(),
+                reason: "".into(),
+                created_at: "2024-01-03T00:00:00Z".into(),
+            },
+        ];
+
+        let plan = PlanRecord {
+            id: "p1".into(),
+            task_id: "T-1".into(),
+            plan_no: 1,
+            summary: "s".into(),
+            rationale: "r".into(),
+            impact: "i".into(),
+            risk: Risk::Low,
+            options: vec![],
+            chosen_option: "".into(),
+            edit_kind: EditKind::ReplaceSection,
+            target_file_id: "f1".into(),
+            target_section: "ROOT".into(),
+            new_text: "".into(),
+            expected_version_id: "v1".into(),
+            expected_hash: "h1".into(),
+            result_hash: "h2".into(), // expect h2
+            plan_hash: "".into(),
+            status: PlanStatus::Submitted,
+            submitted_by_kind: ActorKind::Human,
+            created_at: "2024-01-01T00:00:00Z".into(),
+        };
+
+        // Should find v2 (matches result_hash, newer than expected_version_id)
+        let found = find_newer_matching_version(&versions, &plan).unwrap();
+        assert_eq!(found.id, "v2");
+
+        // Change result_hash to h3
+        let mut plan2 = plan.clone();
+        plan2.result_hash = "h3".into();
+        let found = find_newer_matching_version(&versions, &plan2).unwrap();
+        assert_eq!(found.id, "v3");
+
+        // No match
+        let mut plan3 = plan.clone();
+        plan3.result_hash = "h999".into();
+        assert!(find_newer_matching_version(&versions, &plan3).is_none());
+
+        // Empty versions
+        assert!(find_newer_matching_version(&[], &plan).is_none());
+    }
+
+    /// `resolve_rel_path` resolves relative paths under root (does not normalize ..).
+    #[test]
+    fn tc981_resolve_rel_path() {
+        use std::path::Path;
+
+        let root = Path::new(r"C:\workspace");
+        let p1 = resolve_rel_path(root, "doc.md");
+        assert_eq!(p1, root.join("doc.md"));
+
+        let p2 = resolve_rel_path(root, "dir/sub/file.txt");
+        assert_eq!(p2, root.join("dir").join("sub").join("file.txt"));
+
+        // Path with . is normalized
+        let p3 = resolve_rel_path(root, "dir/./file.md");
+        assert_eq!(p3, root.join("dir").join("file.md"));
+
+        // Path with .. is NOT normalized (preserved as-is)
+        let p4 = resolve_rel_path(root, "dir/../file.md");
+        assert_eq!(p4, root.join("dir").join("..").join("file.md"));
+    }
+
+    /// `stage_abs_paths` creates absolute stage and backup paths.
+    #[test]
+    fn tc982_stage_abs_paths() {
+        use std::path::Path;
+
+        let root = Path::new(r"C:\workspace");
+        let (stage, backup) = stage_abs_paths(root, "plan-abc123");
+        assert_eq!(stage, root.join(".ladon").join("stage").join("plan-abc123.stage"));
+        assert_eq!(backup, root.join(".ladon").join("stage").join("plan-abc123.backup"));
+    }
+
+    /// `cleanup_stage_files` removes stage and backup files.
+    #[test]
+    fn tc983_cleanup_stage_files() {
+        use tempfile::tempdir;
+        use std::fs;
+
+        let dir = tempdir().unwrap();
+        let stage_path = dir.path().join("test.stage");
+        let backup_path = dir.path().join("test.backup");
+
+        fs::write(&stage_path, "stage content").unwrap();
+        fs::write(&backup_path, "backup content").unwrap();
+        assert!(stage_path.exists());
+        assert!(backup_path.exists());
+
+        cleanup_stage_files(&stage_path, &backup_path);
+        assert!(!stage_path.exists());
+        assert!(!backup_path.exists());
+
+        // Calling again should not panic
+        cleanup_stage_files(&stage_path, &backup_path);
+    }
 }
