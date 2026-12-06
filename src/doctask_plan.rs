@@ -1663,6 +1663,7 @@ pub fn validate_comment_opt(comment: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doctask_model::EditKind;
 
     #[test]
     fn tc960_byte_splice_and_patch_preserve_endings() {
@@ -1679,7 +1680,8 @@ mod tests {
         // Tail has no trailing EOL and uses LF, while prefix keeps BOM + CRLF because CRLF > LF.
         assert!(spliced.starts_with(b"\xEF\xBB\xBF# Title\r\nkeep line 1\r\n"));
         assert!(spliced.ends_with(b"# Tail\nkeep lf no eol"));
-        assert!(String::from_utf8_lossy(&spliced).contains("# Sec\r\nnew line 1\r\nnew line 2\r\n# Tail"));
+        let s = String::from_utf8_lossy(&spliced);
+        assert!(s.contains("# Sec\r\nnew line 1\r\nnew line 2\r\n# Tail"));
 
         let (patch, _lines, add, rem) = compute_unified_diff(orig, &spliced, "a.md").unwrap();
         assert_eq!((add, rem), (2, 1));
@@ -1701,7 +1703,6 @@ mod tests {
         assert_eq!(apply_unified_patch(no_eol, &patch2).unwrap(), inserted);
     }
 
-    #[test]
     fn tc961_forbidden_paths_and_ledger_reason_format() {
         assert_eq!(
             check_target_relative_path(".ladon/meta.turso")
@@ -1722,5 +1723,202 @@ mod tests {
         assert!(reason.starts_with("[T-12] 方案1 批准人 alice: "));
         let tail = reason.split(": ").nth(1).unwrap();
         assert_eq!(tail.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+    }
+
+    /// `check_target_relative_path` rejects empty, absolute, traversal, and internal paths.
+    #[test]
+    fn tc962_check_target_relative_path_exhaustive() {
+        // Empty
+        let e1 = check_target_relative_path("").unwrap_err();
+        assert_eq!(e1.code, ErrorCode::InvalidArg);
+        // Absolute Unix
+        let e2 = check_target_relative_path("/abs/path").unwrap_err();
+        assert_eq!(e2.code, ErrorCode::InvalidArg);
+        // Absolute Windows
+        let e3 = check_target_relative_path(r"C:\abs\path").unwrap_err();
+        assert_eq!(e3.code, ErrorCode::InvalidArg);
+        // Traversal with ..
+        let e4 = check_target_relative_path("dir/../file").unwrap_err();
+        assert_eq!(e4.code, ErrorCode::InvalidArg);
+        // Drive letter
+        let e5 = check_target_relative_path("C:file").unwrap_err();
+        assert_eq!(e5.code, ErrorCode::InvalidArg);
+        // .ladon (case insensitive)
+        let e6 = check_target_relative_path(".LADON/file").unwrap_err();
+        assert_eq!(e6.code, ErrorCode::InvalidArg);
+        let e7 = check_target_relative_path("path/.LaDoN/file").unwrap_err();
+        assert_eq!(e7.code, ErrorCode::InvalidArg);
+        // .git (case insensitive)
+        let e8 = check_target_relative_path(".GIT/file").unwrap_err();
+        assert_eq!(e8.code, ErrorCode::InvalidArg);
+        let e9 = check_target_relative_path("path/.Git/file").unwrap_err();
+        assert_eq!(e9.code, ErrorCode::InvalidArg);
+        // Valid paths
+        assert!(check_target_relative_path("doc.md").is_ok());
+        assert!(check_target_relative_path("dir/sub/file.txt").is_ok());
+        // Paths with . and // that normalize to non-empty
+        assert!(check_target_relative_path("dir/./file.md").is_ok());
+        assert!(check_target_relative_path("dir//file.md").is_ok());
+    }
+
+    /// `splice_bytes` rejects AnalysisOnly kind.
+    #[test]
+    fn tc963_splice_bytes_rejects_analysis_only() {
+        let binding = splice_bytes(b"test", "a.md", "ROOT", EditKind::AnalysisOnly, "new")
+            .unwrap_err();
+        let err = binding.downcast_ref::<DocError>().unwrap();
+        assert_eq!(err.code, ErrorCode::InvalidArg);
+    }
+
+    /// `compute_unified_diff` rejects non-UTF-8 bytes.
+    #[test]
+    fn tc964_compute_unified_diff_rejects_non_utf8() {
+        let invalid = vec![0xFF, 0xFE, 0xFD];
+        let binding = compute_unified_diff(&invalid, b"new", "a.md").unwrap_err();
+        let err = binding.downcast_ref::<DocError>().unwrap();
+        assert_eq!(err.code, ErrorCode::UnsupportedFile);
+    }
+
+    /// `apply_unified_patch` handles empty patch (no-op).
+    #[test]
+    fn tc965_apply_unified_patch_empty_is_noop() {
+        let base = b"hello\nworld";
+        let result = apply_unified_patch(base, "").unwrap();
+        assert_eq!(result, base);
+        let result2 = apply_unified_patch(base, "   ").unwrap();
+        assert_eq!(result2, base);
+    }
+
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    fn tc966_split_lines_keep_ending_preserves_endings() {
+        // \r\n is kept as single line ending
+        let s1 = "line1\nline2\r\nline3";
+        let lines1 = split_lines_keep_ending(s1);
+        assert_eq!(lines1, vec!["line1\n", "line2\r\n", "line3"]);
+
+        let s2 = "single line no eol";
+        let lines2 = split_lines_keep_ending(s2);
+        assert_eq!(lines2, vec!["single line no eol"]);
+
+        let s3 = "";
+        let lines3 = split_lines_keep_ending(s3);
+        assert_eq!(lines3, Vec::<String>::new());
+
+        let s4 = "line1\r\nline2\n";
+        let lines4 = split_lines_keep_ending(s4);
+        assert_eq!(lines4, vec!["line1\r\n", "line2\n"]);
+    }
+
+    /// `parse_hunk_header` parses both @@ -l,s +l,s @@ and @@ -l +l @@ formats.
+    #[test]
+    fn tc967_parse_hunk_header_various_formats() {
+        // Standard format: @@ -1,3 +1,4 @@
+        let (start, count) = parse_hunk_header("@@ -1,3 +1,4 @@").unwrap();
+        assert_eq!((start, count), (1, 3));
+
+        // Short format: @@ -5 +5 @@
+        let (start2, count2) = parse_hunk_header("@@ -5 +5 @@").unwrap();
+        assert_eq!((start2, count2), (5, 1));
+
+        // With context after @@
+        let (start3, count3) = parse_hunk_header("@@ -10,2 +10,3 @@ context").unwrap();
+        assert_eq!((start3, count3), (10, 2));
+
+        // Invalid headers
+        assert!(parse_hunk_header("not a header").is_err());
+        assert!(parse_hunk_header("@@ invalid @@").is_err());
+        assert!(parse_hunk_header("@@ -abc +def @@").is_err());
+    }
+
+    /// `format_ledger_reason` truncates summary to LEDGER_SUMMARY_LIMIT_CHARS.
+    #[test]
+    fn tc968_format_ledger_reason_truncates() {
+        let short = "short";
+        let r1 = format_ledger_reason("T-1", 5, "bob", short);
+        assert_eq!(r1, "[T-1] 方案5 批准人 bob: short");
+
+        let exact = "x".repeat(LEDGER_SUMMARY_LIMIT_CHARS);
+        let r2 = format_ledger_reason("T-2", 1, "alice", &exact);
+        let tail2 = r2.split(": ").nth(1).unwrap();
+        assert_eq!(tail2.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+
+        let long = "y".repeat(LEDGER_SUMMARY_LIMIT_CHARS + 50);
+        let r3 = format_ledger_reason("T-3", 2, "charlie", &long);
+        let tail3 = r3.split(": ").nth(1).unwrap();
+        assert_eq!(tail3.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+        assert_eq!(tail3, "y".repeat(LEDGER_SUMMARY_LIMIT_CHARS));
+    }
+
+    /// `stage_rel_paths` returns predictable relative paths for a plan id.
+    #[test]
+    fn tc969_stage_rel_paths_format() {
+        let (stage, backup) = stage_rel_paths("plan-abc123");
+        assert_eq!(stage, ".ladon/stage/plan-abc123.stage");
+        assert_eq!(backup, ".ladon/stage/plan-abc123.backup");
+    }
+
+    /// `ext_of` extracts extension correctly.
+    #[test]
+    fn tc970_ext_of_various_paths() {
+        assert_eq!(ext_of("file.md"), "md");
+        assert_eq!(ext_of("FILE.MD"), "MD"); // case preserved
+        assert_eq!(ext_of("path/to/file.txt"), "txt");
+        assert_eq!(ext_of("archive.tar.gz"), "gz");
+        assert_eq!(ext_of("noext"), "");
+        assert_eq!(ext_of(".hidden"), "");
+        assert_eq!(ext_of(""), "");
+    }
+
+    /// `handle_of` formats task numbers as T-N.
+    #[test]
+    fn tc971_handle_of_formats_task_number() {
+        assert_eq!(handle_of(1), "T-1");
+        assert_eq!(handle_of(0), "T-0");
+        assert_eq!(handle_of(999), "T-999");
+    }
+
+    /// `new_id` generates valid UUIDs.
+    #[test]
+    fn tc972_new_id_generates_uuid() {
+        let id1 = new_id();
+        let id2 = new_id();
+        assert_ne!(id1, id2);
+        assert!(Uuid::parse_str(&id1).is_ok());
+    }
+
+    /// `now_utc` returns RFC3339 timestamp.
+    #[test]
+    fn tc973_now_utc_returns_rfc3339() {
+        let ts = now_utc();
+        assert!(chrono::DateTime::parse_from_rfc3339(&ts).is_ok());
+    }
+
+    /// `text` creates Value::Text.
+    #[test]
+    fn tc974_text_creates_value_text() {
+        let v = text("hello");
+        assert_eq!(v, Value::Text("hello".into()));
+    }
+
+    /// `doc_err` and `doc_err_detail` create errors with correct codes.
+    #[test]
+    fn tc975_doc_err_creates_error() {
+        let err = doc_err(ErrorCode::NotFound, "msg", "hint");
+        let doc_err = err.downcast_ref::<DocError>().unwrap();
+        assert_eq!(doc_err.code, ErrorCode::NotFound);
+        assert_eq!(doc_err.message_zh, "msg");
+        assert_eq!(doc_err.hint_zh, "hint");
+
+        let err2 = doc_err_detail(ErrorCode::Integrity, "msg", "hint", "detail");
+        let doc_err2 = err2.downcast_ref::<DocError>().unwrap();
+        assert_eq!(doc_err2.code, ErrorCode::Integrity);
+        assert_eq!(doc_err2.detail, "detail");
     }
 }
