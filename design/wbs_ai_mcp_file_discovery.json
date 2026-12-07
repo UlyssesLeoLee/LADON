@@ -1,0 +1,351 @@
+{
+  "id": "WBS-AI-MCP-FILE-DISCOVERY",
+  "title": "AI-Assisted File Discovery MCP - Work Breakdown Structure",
+  "version": "1.0",
+  "parent_design": "DESIGN-AI-MCP-FILE-DISCOVERY",
+  "phases": [
+    {
+      "id": "P1",
+      "title": "Foundation & Infrastructure",
+      "description": "Core infrastructure: embedding engine, vector index, configuration",
+      "tasks": [
+        {
+          "id": "P1-T1",
+          "title": "Create mcp_file_discovery module skeleton",
+          "description": "Add new module src/mcp_file_discovery.rs with ToolHost implementation, register in lib.rs",
+          "estimate_hours": 4,
+          "dependencies": [],
+          "deliverable": "Module compiles, appears in tools/list"
+        },
+        {
+          "id": "P1-T2",
+          "title": "Configuration system",
+          "description": "Implement config loading from .ladon/file_discovery.toml with defaults, validation",
+          "estimate_hours": 3,
+          "dependencies": ["P1-T1"],
+          "deliverable": "Config struct, load/save, validation tests"
+        },
+        {
+          "id": "P1-T3",
+          "title": "Embedding engine - local ONNX runtime",
+          "description": "Integrate ort (ONNX Runtime) for local embedding models. Support sentence-transformers models (BGE, E5, etc.)",
+          "estimate_hours": 16,
+          "dependencies": ["P1-T1"],
+          "deliverable": "EmbeddingEngine struct, generate_embeddings(texts) -> Vec<Vec<f32>>"
+        },
+        {
+          "id": "P1-T4",
+          "title": "Embedding engine - remote API fallback",
+          "description": "OpenAI-compatible embedding API client with retry, timeout, auth",
+          "estimate_hours": 8,
+          "dependencies": ["P1-T3"],
+          "deliverable": "RemoteEmbeddingClient, unified EmbeddingProvider trait"
+        },
+        {
+          "id": "P1-T5",
+          "title": "Text chunking pipeline",
+          "description": "Sliding window chunker with configurable size/overlap, preserves code structure (functions, classes)",
+          "estimate_hours": 6,
+          "dependencies": ["P1-T1"],
+          "deliverable": "Chunker struct, chunk_file(path) -> Vec<FileChunk>"
+        },
+        {
+          "id": "P1-T6",
+          "title": "Vector index - HNSW implementation",
+          "description": "Use hnswlib-rs or faiss-rs for ANN search. Support add, remove, search, save/load",
+          "estimate_hours": 12,
+          "dependencies": ["P1-T1"],
+          "deliverable": "VectorIndex trait + HnswIndex impl, persistence"
+        },
+        {
+          "id": "P1-T7",
+          "title": "Lexical index - BM25 integration",
+          "description": "Integrate with existing search.rs policy engine or standalone BM25",
+          "estimate_hours": 6,
+          "dependencies": ["P1-T1"],
+          "deliverable": "LexicalIndex struct, add/remove/search"
+        },
+        {
+          "id": "P1-T8",
+          "title": "Hybrid ranker",
+          "description": "Combine semantic + lexical scores with configurable alpha. Support filtered search",
+          "estimate_hours": 4,
+          "dependencies": ["P1-T6", "P1-T7"],
+          "deliverable": "HybridRanker struct, search(query, filters, alpha) -> Vec<ScoredResult>"
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "title": "MCP Tools Implementation",
+      "description": "Implement all 7 MCP tools defined in design",
+      "tasks": [
+        {
+          "id": "P2-T1",
+          "title": "file_discovery_search tool",
+          "description": "Primary search tool with hybrid/semantic/lexical modes, filters, reranking",
+          "estimate_hours": 8,
+          "dependencies": ["P1-T8", "P1-T3"],
+          "deliverable": "Tool handler, unit tests"
+        },
+        {
+          "id": "P2-T2",
+          "title": "file_discovery_similar tool",
+          "description": "Find similar files by file_id or raw content",
+          "estimate_hours": 4,
+          "dependencies": ["P2-T1"],
+          "deliverable": "Tool handler, unit tests"
+        },
+        {
+          "id": "P2-T3",
+          "title": "file_discovery_rerank tool",
+          "description": "Rerank candidate files using cross-encoder or LLM",
+          "estimate_hours": 6,
+          "dependencies": ["P1-T3"],
+          "deliverable": "Tool handler, pluggable reranker support"
+        },
+        {
+          "id": "P2-T4",
+          "title": "file_discovery_index_status tool",
+          "description": "Report index statistics, health, pending updates",
+          "estimate_hours": 2,
+          "dependencies": ["P1-T6"],
+          "deliverable": "Tool handler"
+        },
+        {
+          "id": "P2-T5",
+          "title": "file_discovery_reindex tool",
+          "description": "Full and incremental reindex with path filtering",
+          "estimate_hours": 6,
+          "dependencies": ["P1-T5", "P1-T3", "P1-T6"],
+          "deliverable": "Tool handler, progress reporting"
+        },
+        {
+          "id": "P2-T6",
+          "title": "file_discovery_a2a_query tool",
+          "description": "Broadcast query to A2A peers, collect and merge responses",
+          "estimate_hours": 10,
+          "dependencies": ["P3-T1"],
+          "deliverable": "Tool handler, integration tests"
+        },
+        {
+          "id": "P2-T7",
+          "title": "file_discovery_a2a_advertise tool",
+          "description": "Advertise capabilities to A2A network",
+          "estimate_hours": 3,
+          "dependencies": ["P3-T1"],
+          "deliverable": "Tool handler"
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "title": "A2A Protocol & Networking",
+      "description": "Agent-to-Agent discovery protocol implementation",
+      "tasks": [
+        {
+          "id": "P3-T1",
+          "title": "A2A protocol specification",
+          "description": "Define message types: Query, Response, Advertise, Heartbeat. JSON over UDP multicast + TCP for large payloads",
+          "estimate_hours": 4,
+          "dependencies": [],
+          "deliverable": "Protocol doc, message structs"
+        },
+        {
+          "id": "P3-T2",
+          "title": "A2A transport layer",
+          "description": "Multicast discovery + TCP connections. Peer management, TTL, capability registry",
+          "estimate_hours": 12,
+          "dependencies": ["P3-T1"],
+          "deliverable": "A2ATransport struct, peer discovery"
+        },
+        {
+          "id": "P3-T3",
+          "title": "A2A query handler",
+          "description": "Receive query → search local index → return results. Rate limiting, auth",
+          "estimate_hours": 6,
+          "dependencies": ["P3-T2", "P2-T1"],
+          "deliverable": "Query handler, benchmarks"
+        },
+        {
+          "id": "P3-T4",
+          "title": "A2A response merger",
+          "description": "Deduplicate, rank, merge responses from multiple peers",
+          "estimate_hours": 4,
+          "dependencies": ["P3-T2"],
+          "deliverable": "Merger logic, tests"
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "title": "File Watcher & Incremental Indexing",
+      "description": "Real-time index updates on file changes",
+      "tasks": [
+        {
+          "id": "P4-T1",
+          "title": "File watcher integration",
+          "description": "Use notify crate to watch workspace. Debounce events, filter by ignore rules",
+          "estimate_hours": 6,
+          "dependencies": ["P1-T1"],
+          "deliverable": "FileWatcher struct, event stream"
+        },
+        {
+          "id": "P4-T2",
+          "title": "Incremental index update pipeline",
+          "description": "On file change: re-chunk → re-embed → update vector/lexical index. Handle deletes",
+          "estimate_hours": 8,
+          "dependencies": ["P4-T1", "P1-T5", "P1-T3", "P1-T6", "P1-T7"],
+          "deliverable": "Update pipeline, atomic updates"
+        },
+        {
+          "id": "P4-T3",
+          "title": "Index health monitoring",
+          "description": "Track pending updates, index corruption detection, auto-rebuild triggers",
+          "estimate_hours": 4,
+          "dependencies": ["P4-T2"],
+          "deliverable": "Health metrics, alerts"
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "title": "Reranker System",
+      "description": "Pluggable reranking for improved result quality",
+      "tasks": [
+        {
+          "id": "P5-T1",
+          "title": "Reranker trait & local ONNX cross-encoder",
+          "description": "Define Reranker trait. Implement local cross-encoder (BGE-reranker, etc.) via ONNX",
+          "estimate_hours": 10,
+          "dependencies": ["P1-T3"],
+          "deliverable": "Reranker trait, LocalCrossEncoder impl"
+        },
+        {
+          "id": "P5-T2",
+          "title": "LLM-based reranker (optional)",
+          "description": "Use local LLM (llama.cpp) or remote API for listwise reranking",
+          "estimate_hours": 8,
+          "dependencies": ["P5-T1"],
+          "deliverable": "LlmReranker impl"
+        },
+        {
+          "id": "P5-T3",
+          "title": "User-customized reranker loading",
+          "description": "Load user-provided ONNX model from config path. Hot-reload support",
+          "estimate_hours": 4,
+          "dependencies": ["P5-T1", "P1-T2"],
+          "deliverable": "Dynamic model loading"
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "title": "CLI Integration",
+      "description": "User-facing CLI commands",
+      "tasks": [
+        {
+          "id": "P6-T1",
+          "title": "ladon file-discovery subcommand",
+          "description": "Add file-discovery to CLI with search, reindex, status, a2a-query subcommands",
+          "estimate_hours": 6,
+          "dependencies": ["P2-T1", "P2-T5", "P2-T4", "P2-T6"],
+          "deliverable": "CLI module, help text"
+        },
+        {
+          "id": "P6-T2",
+          "title": "MCP server entry point",
+          "description": "ladon mcp-file-discovery-serve for standalone MCP server",
+          "estimate_hours": 3,
+          "dependencies": ["P1-T1"],
+          "deliverable": "Binary entry point"
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "title": "Testing & Quality",
+      "description": "Unit, integration, and performance tests",
+      "tasks": [
+        {
+          "id": "P7-T1",
+          "title": "Unit tests for all components",
+          "description": "Embedding, chunking, indexing, ranking, A2A protocol",
+          "estimate_hours": 12,
+          "dependencies": ["P1-T3", "P1-T5", "P1-T6", "P1-T7", "P3-T1"],
+          "deliverable": "Test coverage > 80%"
+        },
+        {
+          "id": "P7-T2",
+          "title": "Integration tests",
+          "description": "Full search pipeline, MCP tool calls, A2A peer communication",
+          "estimate_hours": 8,
+          "dependencies": ["P2-T1", "P3-T2"],
+          "deliverable": "it_file_discovery.rs test suite"
+        },
+        {
+          "id": "P7-T3",
+          "title": "Performance benchmarks",
+          "description": "Index build time, search latency, memory usage at scale (1k, 10k, 100k files)",
+          "estimate_hours": 6,
+          "dependencies": ["P4-T2"],
+          "deliverable": "Benchmark report, CI regression detection"
+        },
+        {
+          "id": "P7-T4",
+          "title": "Test fixtures & golden files",
+          "description": "Sample codebase for testing, expected search results for regression",
+          "estimate_hours": 4,
+          "dependencies": [],
+          "deliverable": "tests/fixtures/file_discovery/"
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "title": "Documentation & Polish",
+      "description": "User docs, migration guide, examples",
+      "tasks": [
+        {
+          "id": "P8-T1",
+          "title": "User documentation",
+          "description": "README, config guide, CLI reference, MCP tool reference",
+          "estimate_hours": 6,
+          "dependencies": ["P6-T1"],
+          "deliverable": "docs/file_discovery.md"
+        },
+        {
+          "id": "P8-T2",
+          "title": "Architecture decision records",
+          "description": "ADRs for: embedding model choice, index type, A2A protocol",
+          "estimate_hours": 3,
+          "dependencies": [],
+          "deliverable": "docs/adr/*.md"
+        },
+        {
+          "id": "P8-T3",
+          "title": "Example configurations",
+          "description": "Presets for: Rust codebase, mixed languages, large monorepo",
+          "estimate_hours": 2,
+          "dependencies": ["P1-T2"],
+          "deliverable": "config/examples/"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "total_tasks": 44,
+    "total_estimate_hours": 225,
+    "critical_path": [
+      "P1-T1", "P1-T3", "P1-T5", "P1-T6", "P1-T7",
+      "P1-T8", "P2-T1", "P2-T5", "P4-T1", "P4-T2",
+      "P7-T2"
+    ],
+    "parallel_groups": {
+      "group_a": ["P1-T3", "P1-T5", "P1-T7"],
+      "group_b": ["P2-T1", "P2-T2", "P2-T3", "P2-T4", "P2-T5"],
+      "group_c": ["P3-T2", "P5-T1"],
+      "group_d": ["P7-T1", "P7-T4"]
+    }
+  }
+}

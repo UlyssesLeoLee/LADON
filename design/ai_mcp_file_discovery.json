@@ -1,0 +1,370 @@
+{
+  "id": "DESIGN-AI-MCP-FILE-DISCOVERY",
+  "title": "AI-Assisted File Discovery MCP System Design",
+  "version": "1.0",
+  "status": "draft",
+  "author": "NIM3",
+  "date": "2026-12-07",
+  "description": "Design for a local MCP system that enables AI agents to intelligently discover target files using semantic search, vector embeddings, and A2A collaboration.",
+  "sections": [
+    {
+      "id": "1",
+      "title": "Overview",
+      "content": "This design introduces a new MCP server module (`mcp_file_discovery`) that provides intelligent file discovery capabilities for AI agents. The system combines:\n\n1. **Semantic Search**: Vector embeddings of file contents for similarity-based retrieval\n2. **Hybrid Ranking**: Combines lexical (keyword) and semantic (embedding) scores\n3. **User-Customized AI Reranking**: Pluggable reranking models for personalized results\n4. **A2A Collaboration**: Agent-to-agent protocol for distributed file discovery\n5. **Incremental Indexing**: Real-time embedding updates on file changes\n\nThe MCP server exposes tools that AI agents can call to find relevant files without knowing exact paths.",
+      "subsections": [
+        {
+          "id": "1.1",
+          "title": "Goals",
+          "items": [
+            "Enable AI agents to find files by semantic intent, not exact paths",
+            "Support hybrid search (keyword + embedding) with configurable weights",
+            "Allow user-customized reranking models for personalized results",
+            "Provide A2A protocol for multi-agent collaborative discovery",
+            "Maintain real-time index consistency with file system changes",
+            "Integrate with existing LADON workspace and doctask system"
+          ]
+        },
+        {
+          "id": "1.2",
+          "title": "Non-Goals",
+          "items": [
+            "Full-text search engine replacement (use existing search.rs for exact matches)",
+            "Cloud-based embedding services (local-first, optional remote fallback)",
+            "Cross-workspace federation (single workspace scope initially)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "2",
+      "title": "Architecture",
+      "content": "The system consists of four main components:",
+      "subsections": [
+        {
+          "id": "2.1",
+          "title": "Component Diagram",
+          "mermaid": "graph TD\n    A[AI Agent] -->|MCP Tools| B[mcp_file_discovery Server]\n    B --> C[Embedding Engine]\n    B --> D[Vector Index\n    (HNSW/FAISS)]\n    B --> E[Lexical Index\n    (BM25)]\n    B --> F[Reranker\n    (Pluggable)]\n    B --> G[A2A Gateway]\n    C -->|Embeddings| D\n    H[File Watcher] -->|Events| C\n    H -->|Events| E\n    I[User Config] -->|Reranker Model| F\n    J[Other Agents] -->|A2A Protocol| G\n    G -->|Discovered Files| B"
+        },
+        {
+          "id": "2.2",
+          "title": "Component Details",
+          "items": [
+            {
+              "name": "Embedding Engine",
+              "description": "Generates vector embeddings for file contents. Supports multiple models (local: sentence-transformers via ONNX, remote: OpenAI-compatible API). Processes files in chunks with overlap for long documents."
+            },
+            {
+              "name": "Vector Index",
+              "description": "HNSW-based approximate nearest neighbor search. Stores (file_id, chunk_id, embedding, metadata). Supports incremental updates and filtered search by file type, path prefix, modification time."
+            },
+            {
+              "name": "Lexical Index",
+              "description": "BM25 inverted index for keyword search. Complements semantic search for exact term matching. Integrated with existing search.rs policy engine."
+            },
+            {
+              "name": "Hybrid Ranker",
+              "description": "Combines semantic and lexical scores: score = α * semantic + (1-α) * lexical. Default α=0.7. Configurable per query."
+            },
+            {
+              "name": "Reranker",
+              "description": "Pluggable cross-encoder or LLM-based reranker. Receives top-K candidates from hybrid ranker, outputs final ranking. User can provide custom model via config."
+            },
+            {
+              "name": "A2A Gateway",
+              "description": "Handles agent-to-agent discovery requests. Implements discovery protocol: broadcast query → collect responses → merge & deduplicate → return. Supports capability advertisement."
+            },
+            {
+              "name": "File Watcher",
+              "description": "Monitors workspace for file changes (create, modify, delete). Triggers incremental embedding/index updates. Uses notify crate with debouncing."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "3",
+      "title": "MCP Tool Definitions",
+      "content": "The MCP server exposes the following tools under the `mcp__ladon__file_discovery__` namespace:",
+      "subsections": [
+        {
+          "id": "3.1",
+          "title": "file_discovery_search",
+          "description": "Primary search tool combining semantic and lexical search with hybrid ranking.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string", "description": "Natural language search query" },
+              "mode": { "type": "string", "enum": ["hybrid", "semantic", "lexical"], "default": "hybrid", "description": "Search mode" },
+              "alpha": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.7, "description": "Semantic weight for hybrid mode" },
+              "filters": {
+                "type": "object",
+                "properties": {
+                  "path_prefix": { "type": "string" },
+                  "file_types": { "type": "array", "items": { "type": "string" } },
+                  "modified_after": { "type": "string", "format": "date-time" },
+                  "modified_before": { "type": "string", "format": "date-time" },
+                  "size_range": { "type": "array", "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 }
+                }
+              },
+              "top_k": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+              "rerank": { "type": "boolean", "default": true },
+              "include_chunks": { "type": "boolean", "default": false }
+            },
+            "required": ["query"]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "results": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file_id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "score": { "type": "number" },
+                    "semantic_score": { "type": "number" },
+                    "lexical_score": { "type": "number" },
+                    "rerank_score": { "type": "number" },
+                    "matched_chunks": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "chunk_id": { "type": "string" },
+                          "text": { "type": "string" },
+                          "start_line": { "type": "integer" },
+                          "end_line": { "type": "integer" },
+                          "score": { "type": "number" }
+                        }
+                      }
+                    },
+                    "metadata": { "type": "object" }
+                  }
+                }
+              },
+              "total_hits": { "type": "integer" },
+              "search_time_ms": { "type": "integer" }
+            }
+          }
+        },
+        {
+          "id": "3.2",
+          "title": "file_discovery_similar",
+          "description": "Find files similar to a given file (by file_id or content).",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "file_id": { "type": "string" },
+              "content": { "type": "string" },
+              "top_k": { "type": "integer", "default": 10 },
+              "exclude_self": { "type": "boolean", "default": true }
+            },
+            "oneOf": [{ "required": ["file_id"] }, { "required": ["content"] }]
+          }
+        },
+        {
+          "id": "3.3",
+          "title": "file_discovery_rerank",
+          "description": "Rerank a list of candidate files using the configured reranker model.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string" },
+              "candidates": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "file_id": { "type": "string" },
+                    "path": { "type": "string" },
+                    "snippet": { "type": "string" }
+                  },
+                  "required": ["file_id"]
+                }
+              },
+              "model": { "type": "string", "description": "Optional override of reranker model" }
+            },
+            "required": ["query", "candidates"]
+          }
+        },
+        {
+          "id": "3.4",
+          "title": "file_discovery_index_status",
+          "description": "Get indexing status and statistics.",
+          "inputSchema": { "type": "object", "properties": {} },
+          "output": {
+            "type": "object",
+            "properties": {
+              "indexed_files": { "type": "integer" },
+              "total_chunks": { "type": "integer" },
+              "index_size_bytes": { "type": "integer" },
+              "last_update": { "type": "string", "format": "date-time" },
+              "pending_updates": { "type": "integer" },
+              "embedding_model": { "type": "string" },
+              "index_health": { "type": "string", "enum": ["healthy", "degraded", "rebuilding"] }
+            }
+          }
+        },
+        {
+          "id": "3.5",
+          "title": "file_discovery_reindex",
+          "description": "Trigger full or incremental reindexing.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "mode": { "type": "string", "enum": ["full", "incremental"], "default": "incremental" },
+              "paths": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
+        {
+          "id": "3.6",
+          "title": "file_discovery_a2a_query",
+          "description": "Broadcast a discovery query to other agents via A2A protocol.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "query": { "type": "string" },
+              "capabilities": { "type": "array", "items": { "type": "string" } },
+              "timeout_ms": { "type": "integer", "default": 5000 },
+              "max_responders": { "type": "integer", "default": 5 }
+            },
+            "required": ["query"]
+          },
+          "output": {
+            "type": "object",
+            "properties": {
+              "responses": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "agent_id": { "type": "string" },
+                    "agent_name": { "type": "string" },
+                    "results": { "type": "array" },
+                    "latency_ms": { "type": "integer" }
+                  }
+                }
+              },
+              "merged_results": { "type": "array" }
+            }
+          }
+        },
+        {
+          "id": "3.7",
+          "title": "file_discovery_a2a_advertise",
+          "description": "Advertise this agent's discovery capabilities to the A2A network.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "capabilities": { "type": "array", "items": { "type": "string" } },
+              "endpoint": { "type": "string" },
+              "ttl_seconds": { "type": "integer", "default": 300 }
+            },
+            "required": ["capabilities", "endpoint"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "4",
+      "title": "Data Models",
+      "subsections": [
+        {
+          "id": "4.1",
+          "title": "FileChunk",
+          "fields": [
+            { "name": "chunk_id", "type": "string", "description": "Unique chunk identifier (file_id + chunk_index)" },
+            { "name": "file_id", "type": "string", "description": "Reference to file" },
+            { "name": "content", "type": "string", "description": "Chunk text content" },
+            { "name": "embedding", "type": "float32[]", "description": "Vector embedding" },
+            { "name": "start_line", "type": "u32", "description": "Start line in file" },
+            { "name": "end_line", "type": "u32", "description": "End line in file" },
+            { "name": "start_byte", "type": "u64", "description": "Start byte offset" },
+            { "name": "end_byte", "type": "u64", "description": "End byte offset" },
+            { "name": "metadata", "type": "json", "description": "File metadata (type, size, mtime, etc.)" }
+          ]
+        },
+        {
+          "id": "4.2",
+          "title": "FileIndexEntry",
+          "fields": [
+            { "name": "file_id", "type": "string", "description": "Unique file identifier" },
+            { "name": "path", "type": "string", "description": "Relative path from workspace root" },
+            { "name": "content_hash", "type": "string", "description": "SHA256 of file content" },
+            { "name": "chunk_ids", "type": "string[]", "description": "Associated chunk IDs" },
+            { "name": "metadata", "type": "json", "description": "File metadata" },
+            { "name": "indexed_at", "type": "datetime", "description": "Last indexing timestamp" }
+          ]
+        },
+        {
+          "id": "4.3",
+          "title": "A2AAgentInfo",
+          "fields": [
+            { "name": "agent_id", "type": "string" },
+            { "name": "agent_name", "type": "string" },
+            { "name": "capabilities", "type": "string[]" },
+            { "name": "endpoint", "type": "string" },
+            { "name": "last_seen", "type": "datetime" },
+            { "name": "ttl_expires", "type": "datetime" }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "5",
+      "title": "Configuration",
+      "content": "Configuration via `.ladon/file_discovery.toml`:",
+      "code": "[embedding]\nmodel = \"local:bge-small-en-v1.5\"  # or \"remote:https://api.openai.com/v1/embeddings\"\ndimensions = 384\nbatch_size = 32\nchunk_size = 512\nchunk_overlap = 50\n\n[index]\ntype = \"hnsw\"  # or \"faiss\"\nhnsw_m = 16\nhnsw_ef_construction = 200\nhnsw_ef_search = 100\npath = \".ladon/file_discovery/index\"\n\n[lexical]\nenabled = true\nbm25_k1 = 1.2\nbm25_b = 0.75\n\n[hybrid]\ndefault_alpha = 0.7\n\n[reranker]\nenabled = true\nmodel = \"local:bge-reranker-base\"  # or custom path\nbatch_size = 16\n\n[a2a]\nenabled = true\nlisten_addr = \"127.0.0.1:0\"  # ephemeral port\ndiscovery_addr = \"224.0.0.1:9876\"  # multicast\nttl_seconds = 300\nmax_peers = 10\n\n[watcher]\ndebounce_ms = 500\nignored_patterns = [\n  \"**/target/**\",\n  \"**/.git/**\",\n  \"**/node_modules/**\",\n  \"**/*.lock\"\n]"
+    },
+    {
+      "id": "6",
+      "title": "Integration Points",
+      "subsections": [
+        {
+          "id": "6.1",
+          "title": "Existing LADON Modules",
+          "items": [
+            "search.rs: Reuse policy engine for lexical search, ignore rules",
+            "engine.rs: File digest for change detection",
+            "workspace.rs: Workspace root, file enumeration",
+            "doctask_store.rs: File IDs, version tracking for doc files",
+            "mcp.rs / doctask_mcp.rs: Follow same MCP server patterns"
+          ]
+        },
+        {
+          "id": "6.2",
+          "title": "CLI Integration",
+          "items": [
+            "`ladon file-discovery search <query>` - CLI wrapper for MCP tool",
+            "`ladon file-discovery reindex [--full]` - Manual reindex trigger",
+            "`ladon file-discovery status` - Index status",
+            "`ladon file-discovery a2a-query <query>` - A2A broadcast"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "7",
+      "title": "Security Considerations",
+      "items": [
+        "Local-first: All embeddings generated locally by default",
+        "Remote embedding API: Optional, requires explicit config + API key",
+        "A2A multicast: Bound to localhost by default, configurable",
+        "File access: Respects .ladonignore and global ignore rules",
+        "No external network calls without explicit user consent"
+      ]
+    },
+    {
+      "id": "8",
+      "title": "Performance Targets",
+      "items": [
+        "Index build: < 30s for 10k files (incremental: < 1s per file)",
+        "Search latency (p99): < 200ms for hybrid search on 100k chunks",
+        "Memory: < 500MB for 100k chunks (HNSW index)",
+        "A2A query: < 5s timeout, merge < 100ms"
+      ]
+    }
+  ]
+}
