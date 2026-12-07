@@ -50,8 +50,8 @@ pub struct Peer {
     pub agent_name: String,
     pub capabilities: Vec<String>,
     pub endpoint: String,
-    pub last_seen: Instant,
-    pub expires_at: Instant,
+    pub last_seen: u64,  // Unix timestamp
+    pub expires_at: u64, // Unix timestamp
 }
 
 /// A2A gateway for peer discovery and query routing.
@@ -112,15 +112,18 @@ impl A2AGateway {
         Ok(())
     }
 
-    fn start_peer_cleanup(&self) {
+    async fn start_peer_cleanup(&self) {
         let peers = Arc::clone(&self.peers);
         let ttl = self.config.ttl_seconds;
-        
+
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             loop {
                 interval.tick().await;
-                let now = Instant::now();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
                 let mut peers_guard = peers.write().await;
                 peers_guard.retain(|_, peer| peer.expires_at > now);
             }

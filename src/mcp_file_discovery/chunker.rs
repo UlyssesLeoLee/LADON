@@ -52,7 +52,7 @@ impl Chunker {
     pub fn chunk_text(&self, file_id: &str, text: &str) -> Result<Vec<FileChunk>> {
         let lines: Vec<&str> = text.lines().collect();
         let mut chunks = Vec::new();
-        let mut line_offset = 0;
+        let mut line_offset: u32 = 0;
         let mut byte_offset = 0;
 
         for (chunk_idx, window) in lines.chunks(self.config.chunk_size).enumerate() {
@@ -68,7 +68,7 @@ impl Chunker {
             chunks.push(FileChunk {
                 chunk_id,
                 file_id: file_id.to_string(),
-                content: chunk_text,
+                content: chunk_text.clone(),
                 start_line,
                 end_line,
                 start_byte,
@@ -76,7 +76,7 @@ impl Chunker {
                 metadata: serde_json::json!({}),
             });
 
-            line_offset += chunk_lines;
+            line_offset += chunk_lines as u32;
             byte_offset += chunk_text.len() as u64 + 1; // +1 for newline
         }
 

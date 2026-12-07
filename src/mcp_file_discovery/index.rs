@@ -237,6 +237,14 @@ impl Indexer {
     pub async fn status(&self) -> Result<IndexStatus> {
         Ok(self.status.read().await.clone())
     }
+
+    /// Update a single file in the index.
+    pub async fn update_file(&self, path: &Path) -> Result<()> {
+        // TODO: Implement actual file update logic
+        // For now, just log
+        tracing::info!("Updating file in index: {}", path.display());
+        Ok(())
+    }
 }
 
 /// Reindex operation result.

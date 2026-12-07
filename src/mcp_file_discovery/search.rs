@@ -67,7 +67,7 @@ impl SearchEngine {
         // Execute search based on mode
         let (semantic_results, lexical_results) = match mode {
             "semantic" => {
-                let sem = self.vector_search(query_vec, top_k * 2, filter.as_ref()).await?;
+                let sem = self.vector_search(query_vec, top_k * 2, Some(&filter)).await?;
                 (sem, vec![])
             }
             "lexical" => {
@@ -75,7 +75,7 @@ impl SearchEngine {
                 (vec![], lex)
             }
             "hybrid" | _ => {
-                let sem = self.vector_search(query_vec, top_k * 2, filter.as_ref()).await?;
+                let sem = self.vector_search(query_vec, top_k * 2, Some(&filter)).await?;
                 let lex = self.lexical_search(query, top_k * 2).await?;
                 (sem, lex)
             }

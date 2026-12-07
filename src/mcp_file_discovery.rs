@@ -36,11 +36,14 @@ impl FileDiscoveryHost {
     pub async fn new(workspace_root: std::path::PathBuf) -> Result<Self> {
         let config = Arc::new(config::Config::load(&workspace_root)?);
         let search_engine = Arc::new(search::SearchEngine::new(&config).await?);
-        let indexer = Arc::new(index::Indexer::new(&config, Arc::clone(&search_engine)).await?);
-        let watcher = Arc::new(watcher::FileWatcher::new(&config, Arc::clone(&indexer)).await?);
+        let search_engine_for_indexer = Arc::clone(&search_engine);
+        let indexer = Arc::new(index::Indexer::new(&config, &search_engine_for_indexer).await?);
+        let watcher_config = Arc::new(config.watcher.clone());
+        let watcher = Arc::new(watcher::FileWatcher::new(&watcher_config, Arc::clone(&indexer)).await?);
         
         let a2a_gateway = if config.a2a.enabled {
-            Some(Arc::new(a2a::A2AGateway::new(&config, Arc::clone(&search_engine)).await?))
+            let a2a_config = Arc::new(config.a2a.clone());
+            Some(Arc::new(a2a::A2AGateway::new(&a2a_config, Arc::clone(&search_engine)).await?))
         } else {
             None
         };
@@ -139,7 +142,9 @@ impl FileDiscoveryHost {
 
     async fn handle_rerank(&self, args: Value) -> Value {
         let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-        let candidates = args.get("candidates").and_then(|v| v.as_array()).unwrap_or(&vec![]);
+        let candidates_val = args.get("candidates").and_then(|v| v.as_array());
+        let empty_vec = vec![];
+        let candidates = candidates_val.unwrap_or(&empty_vec);
         let model = args.get("model").and_then(|v| v.as_str());
 
         let candidates_vec: Vec<index::RerankCandidate> = candidates.iter()
@@ -206,7 +211,7 @@ impl FileDiscoveryHost {
             .and_then(|v| v.as_array())
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
             .unwrap_or_default();
-        let endpoint = args.get("endpoint").and_then(|v| v.as_str()).unwrap_or("");
+        let endpoint = args.get("endpoint").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let ttl_seconds = args.get("ttl_seconds").and_then(|v| v.as_u64()).unwrap_or(300) as u64;
 
         if capabilities.is_empty() || endpoint.is_empty() {

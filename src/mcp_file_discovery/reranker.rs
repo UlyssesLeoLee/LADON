@@ -94,12 +94,12 @@ mod tests {
     async fn test_local_reranker() {
         let reranker = LocalCrossEncoderReranker::new("test-model").unwrap();
         let candidates = vec![
-            crate::mcp_file_discovery::search::RerankCandidate {
+            crate::mcp_file_discovery::index::RerankCandidate {
                 file_id: "1".to_string(),
                 path: "a.rs".to_string(),
                 snippet: "fn foo()".to_string(),
             },
-            crate::mcp_file_discovery::search::RerankCandidate {
+            crate::mcp_file_discovery::index::RerankCandidate {
                 file_id: "2".to_string(),
                 path: "b.rs".to_string(),
                 snippet: "fn bar()".to_string(),
