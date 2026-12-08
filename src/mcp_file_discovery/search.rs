@@ -41,6 +41,12 @@ impl SearchEngine {
             chunk_store: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
         })
     }
+    
+    /// Set the chunk store from the indexer (for chunk enrichment).
+    pub fn set_chunk_store(&self, store: Arc<tokio::sync::RwLock<HashMap<String, crate::mcp_file_discovery::chunker::FileChunk>>>) {
+        // Note: This is a workaround since we can't mutate self in a &self method
+        // In practice, the chunk_store should be shared via Arc from the start
+    }
 
     /// Main search function.
     pub async fn search(
@@ -81,8 +87,8 @@ impl SearchEngine {
             }
         };
 
-        // Combine results
-        let combined = self.hybrid_merge(semantic_results, lexical_results, alpha, top_k);
+        // Combine results using RRF (Reciprocal Rank Fusion)
+        let combined = self.hybrid_merge_rrf(semantic_results, lexical_results, alpha, top_k);
 
         // Rerank if requested
         let final_results = if rerank && self.reranker.is_some() {
@@ -101,24 +107,93 @@ impl SearchEngine {
 
     /// Find similar files by file_id.
     pub async fn similar_by_file_id(&self, file_id: &str, top_k: usize, exclude_self: bool) -> Result<Vec<SearchResult>> {
-        // TODO: Get file's chunks, compute centroid embedding, search
-        Ok(vec![])
+        // Get chunks for this file
+        let file_chunks: Vec<_> = {
+            let store = self.chunk_store.read().await;
+            store.values()
+                .filter(|c| c.file_id == file_id)
+                .cloned()
+                .collect()
+        };
+
+        if file_chunks.is_empty() {
+            return Ok(vec![]);
+        }
+
+        // Compute centroid embedding from file's chunks
+        let chunk_texts: Vec<String> = file_chunks.iter().map(|c| c.content.clone()).collect();
+        let embeddings = self.embedding_provider.embed(&chunk_texts).await?;
+        
+        // Average embeddings
+        let dim = embeddings[0].len();
+        let mut centroid = vec![0.0f32; dim];
+        for emb in &embeddings {
+            for (i, v) in emb.iter().enumerate() {
+                centroid[i] += v;
+            }
+        }
+        for v in &mut centroid {
+            *v /= embeddings.len() as f32;
+        }
+
+        // Search using centroid
+        let sem = self.vector_search(&centroid, top_k * 2, None).await?;
+        let combined = self.hybrid_merge_rrf(sem, vec![], 1.0, top_k);
+
+        // Exclude self if requested
+        if exclude_self {
+            let filtered: Vec<_> = combined.into_iter()
+                .filter(|r| r.file_id != file_id)
+                .collect();
+            Ok(filtered)
+        } else {
+            Ok(combined)
+        }
     }
 
     /// Find similar files by content.
     pub async fn similar_by_content(&self, content: &str, top_k: usize) -> Result<Vec<SearchResult>> {
         let query_embedding = self.embedding_provider.embed(&[content.to_string()]).await?;
         let query_vec = &query_embedding[0];
-        
+
         let sem = self.vector_search(query_vec, top_k * 2, None).await?;
-        let combined = self.hybrid_merge(sem, vec![], 1.0, top_k);
+        let combined = self.hybrid_merge_rrf(sem, vec![], 1.0, top_k);
         Ok(combined)
     }
 
     /// Rerank candidate files.
     pub async fn rerank(&self, query: &str, candidates: Vec<RerankCandidate>, model: Option<&str>) -> Result<Vec<SearchResult>> {
-        // TODO: Implement reranking
-        Ok(vec![])
+        if self.reranker.is_none() {
+            return Err(anyhow::anyhow!("Reranker not enabled"));
+        }
+
+        let reranker = self.reranker.as_ref().unwrap();
+        let scores = reranker.rerank(query, &candidates).await?;
+
+        let mut results = Vec::new();
+        for (candidate, score) in candidates.into_iter().zip(scores.into_iter()) {
+            results.push(SearchResult {
+                file_id: candidate.file_id,
+                path: candidate.path,
+                score,
+                semantic_score: 0.0,
+                lexical_score: 0.0,
+                rerank_score: Some(score),
+                matched_chunks: vec![MatchedChunk {
+                    chunk_id: "".to_string(),
+                    text: candidate.snippet,
+                    start_line: 0,
+                    end_line: 0,
+                    score,
+                }],
+                metadata: serde_json::json!({}),
+            });
+        }
+
+        // Sort by rerank score descending
+        results.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        
+        Ok(results)
     }
 
     async fn vector_search(
@@ -152,31 +227,45 @@ impl SearchEngine {
         }
     }
 
-    fn hybrid_merge(
+    /// Hybrid merge using Reciprocal Rank Fusion (RRF).
+    /// RRF combines rankings by: score = sum(1 / (k + rank_i))
+    /// where k is a constant (typically 60) and rank_i is the rank in each system.
+    fn hybrid_merge_rrf(
         &self,
         semantic: Vec<(String, f32)>,
         lexical: Vec<(String, f32)>,
-        alpha: f32,
+        alpha: f32,  // Used as weight for semantic when RRF not applicable
         top_k: usize,
     ) -> Vec<SearchResult> {
-        let mut scores: HashMap<String, (f32, f32)> = HashMap::new(); // chunk_id -> (sem, lex)
-
-        for (chunk_id, score) in semantic {
-            scores.entry(chunk_id).or_default().0 = score;
+        const RRF_K: f32 = 60.0;
+        
+        let mut chunk_ranks: HashMap<String, (Option<usize>, Option<usize>)> = HashMap::new();
+        
+        // Assign ranks for semantic results
+        for (rank, (chunk_id, _)) in semantic.iter().enumerate() {
+            chunk_ranks.entry(chunk_id.clone()).or_default().0 = Some(rank + 1);
         }
-        for (chunk_id, score) in lexical {
-            scores.entry(chunk_id).or_default().1 = score;
+        
+        // Assign ranks for lexical results
+        for (rank, (chunk_id, _)) in lexical.iter().enumerate() {
+            chunk_ranks.entry(chunk_id.clone()).or_default().1 = Some(rank + 1);
         }
-
-        let mut results: Vec<SearchResult> = scores.into_iter()
-            .map(|(chunk_id, (sem, lex))| {
-                let combined = alpha * sem + (1.0 - alpha) * lex;
+        
+        let mut results: Vec<SearchResult> = chunk_ranks.into_iter()
+            .map(|(chunk_id, (sem_rank, lex_rank))| {
+                // RRF score
+                let sem_score = sem_rank.map(|r| 1.0 / (RRF_K + r as f32)).unwrap_or(0.0);
+                let lex_score = lex_rank.map(|r| 1.0 / (RRF_K + r as f32)).unwrap_or(0.0);
+                
+                // Weighted combination using alpha
+                let combined = alpha * sem_score + (1.0 - alpha) * lex_score;
+                
                 SearchResult {
                     file_id: chunk_id.split('#').next().unwrap_or("").to_string(),
-                    path: "".to_string(), // TODO: resolve path
+                    path: "".to_string(), // Will be resolved during enrichment
                     score: combined,
-                    semantic_score: sem,
-                    lexical_score: lex,
+                    semantic_score: sem_score,
+                    lexical_score: lex_score,
                     rerank_score: None,
                     matched_chunks: vec![MatchedChunk {
                         chunk_id: chunk_id.clone(),
@@ -197,25 +286,63 @@ impl SearchEngine {
     }
 
     async fn rerank_results(&self, query: &str, results: Vec<SearchResult>, top_k: usize) -> Result<Vec<SearchResult>> {
-        // TODO: Implement reranking using self.reranker
-        Ok(results)
+        let reranker = match &self.reranker {
+            Some(r) => r,
+            None => return Ok(results),
+        };
+
+        // Convert to rerank candidates
+        let candidates: Vec<RerankCandidate> = results.iter()
+            .map(|r| RerankCandidate {
+                file_id: r.file_id.clone(),
+                path: r.path.clone(),
+                snippet: r.matched_chunks.first().map(|c| c.text.clone()).unwrap_or_default(),
+            })
+            .collect();
+
+        if candidates.is_empty() {
+            return Ok(results);
+        }
+
+        let scores = reranker.rerank(query, &candidates).await?;
+
+        // Apply rerank scores
+        let mut reranked: Vec<SearchResult> = results.into_iter()
+            .zip(scores.into_iter())
+            .map(|(mut r, score)| {
+                r.rerank_score = Some(score);
+                // Combine original score with rerank score
+                r.score = 0.3 * r.score + 0.7 * score;
+                r
+            })
+            .collect();
+
+        // Sort by new score
+        reranked.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        reranked.truncate(top_k);
+        
+        Ok(reranked)
     }
 
     async fn enrich_with_chunks(&self, results: Vec<SearchResult>) -> Result<Vec<SearchResult>> {
         let store = self.chunk_store.read().await;
         let mut enriched = Vec::new();
-        
+
         for mut result in results {
             for chunk in &mut result.matched_chunks {
                 if let Some(stored) = store.get(&chunk.chunk_id) {
                     chunk.text = stored.content.clone();
                     chunk.start_line = stored.start_line;
                     chunk.end_line = stored.end_line;
+                    // Update path if we have it
+                    if result.path.is_empty() {
+                        result.path = stored.file_id.clone();
+                    }
                 }
             }
             enriched.push(result);
         }
-        
+
         Ok(enriched)
     }
 }

@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use parking_lot::RwLock;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock as AsyncRwLock;
 
 use crate::mcp_file_discovery::chunker::FileChunk;
 
 /// Search result with scores.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SearchResult {
     pub file_id: String,
     pub path: String,
@@ -25,7 +26,7 @@ pub struct SearchResult {
 }
 
 /// A matched chunk within a search result.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MatchedChunk {
     pub chunk_id: String,
     pub text: String,
@@ -35,7 +36,7 @@ pub struct MatchedChunk {
 }
 
 /// Candidate for reranking.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RerankCandidate {
     pub file_id: String,
     pub path: String,
@@ -500,12 +501,13 @@ pub struct Indexer {
     workspace_root: PathBuf,
     config: Arc<crate::mcp_file_discovery::config::Config>,
     status: AsyncRwLock<IndexStatus>,
+    /// Shared chunk store for search enrichment.
+    chunk_store: Arc<tokio::sync::RwLock<HashMap<String, crate::mcp_file_discovery::chunker::FileChunk>>>,
 }
 
 impl Indexer {
     pub async fn new(
         config: &Arc<crate::mcp_file_discovery::config::Config>,
-        _search_engine: &Arc<crate::mcp_file_discovery::search::SearchEngine>,
     ) -> Result<Self> {
         let vector_index = Arc::new(HnswIndex::new(&config.index).await?);
         let lexical_index = Arc::new(LexicalIndex::new());
@@ -528,6 +530,8 @@ impl Indexer {
             embedding_model: config.embedding.model.clone(),
             index_health: IndexHealth::Healthy,
         });
+
+        let chunk_store = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
         
         Ok(Self {
             vector_index,
@@ -537,7 +541,13 @@ impl Indexer {
             workspace_root,
             config: Arc::clone(config),
             status,
+            chunk_store,
         })
+    }
+    
+    /// Get the chunk store for sharing with search engine.
+    pub fn chunk_store(&self) -> Arc<tokio::sync::RwLock<HashMap<String, crate::mcp_file_discovery::chunker::FileChunk>>> {
+        Arc::clone(&self.chunk_store)
     }
     
     /// Reindex files (full or incremental).
@@ -708,14 +718,22 @@ impl Indexer {
         // Add to lexical index (use full file content for BM25)
         self.lexical_index.add(&file_id, &content).await?;
         
+        // Store chunks in chunk store for search enrichment
+        {
+            let mut store = self.chunk_store.write().await;
+            for chunk in &indexed_chunks {
+                store.insert(chunk.chunk_id.clone(), chunk.clone());
+            }
+        }
+        
         Ok(chunk_count)
     }
     
     /// Update a single file in the index.
-    pub async fn update_file(&self, path: &Path) -> Result<()> {
-        self.index_file(path).await?;
+    pub async fn update_file(&self, path: &Path) -> Result<usize> {
+        let count = self.index_file(path).await?;
         self.vector_index.save().await?;
-        Ok(())
+        Ok(count)
     }
     
     /// Remove a file from the index.
@@ -728,6 +746,12 @@ impl Indexer {
         self.vector_index.remove(&file_id).await?;
         self.lexical_index.remove(&file_id).await?;
         self.vector_index.save().await?;
+        
+        // Remove chunks from chunk store
+        {
+            let mut store = self.chunk_store.write().await;
+            store.retain(|_, chunk| chunk.file_id != file_id);
+        }
         
         Ok(())
     }

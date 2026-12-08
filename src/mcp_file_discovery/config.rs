@@ -193,6 +193,8 @@ impl Default for A2AConfig {
 /// File watcher configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WatcherConfig {
+    /// Whether the watcher is enabled
+    pub enabled: bool,
     /// Debounce time in milliseconds
     pub debounce_ms: u64,
     /// Glob patterns to ignore
@@ -202,6 +204,7 @@ pub struct WatcherConfig {
 impl Default for WatcherConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             debounce_ms: 500,
             ignored_patterns: vec![
                 "**/target/**".to_string(),
