@@ -2,7 +2,7 @@
 
 Source: `src/lib.rs`
 
-Source-SHA256: `2d51ac3ed7673bc28f3fd94e4928bce73e4d913aab2f9959dc3c8d08b10828c0`
+Source-SHA256: `80712885ba7c22b25c89b547420ac42e5a9dc2263ddb91ea650514cad5a44412`
 
 ## Test Strategy
 

@@ -2,7 +2,7 @@
 
 Source: `src/doctask_cli.rs`
 
-Source-SHA256: `541cba47ebecec14188937567bde6fd71414dd63efd9eb23b15fae243949db23`
+Source-SHA256: `eaa3a0465c1ab3a126bbc6b52755f6510be4907d28063859346e9787611a7e1f`
 
 ## Responsibility
 
@@ -210,3 +210,6 @@ Task handles (`T-12`, `12`, a full UUID, or a hexadecimal prefix of at least eig
 - Human-only confirmation for the object classes does not re-enter the service with a display token. The service re-reads the subject it compares against, as the service operations define.
 - The close subject is computed in the command because the inbox shows the plan hash alone while the flow compares the evidence hash.
 - The legacy commands migrate on open. Read-only `doc` commands do not migrate.
+
+## WP17 Shared Console Registry
+- Exports `DocCmdSpec`, `DOC_COMMANDS` (37 `DocCmd` variants), `resolve_console_alias`, `is_human_only_cmd`, and `try_parse_doc`.

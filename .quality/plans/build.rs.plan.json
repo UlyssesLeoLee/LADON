@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "build.rs",
+  "baseline_source_sha256": "4559c2a813aff08e1383aefd328c440c73313331d05e3f48414e31dcacbfb1e7",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/build.rs.md",
+  "test_design": ".quality/test-design/build.rs.test.md",
+  "prepared_technical_design_sha256": "e7aadb2327c8030b0ec6ebdbab2e93e424033a4b3ebc57a53fd8696e05024d98",
+  "prepared_test_design_sha256": "0ed6125a9dd232c435e016add252a13eafd601fd973185d06d45b0031119aec5",
+  "prepared_related_design_sha256": {}
+}

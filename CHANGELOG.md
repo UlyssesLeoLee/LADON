@@ -1,5 +1,16 @@
 # LADON Explorer Change Log
 
+## 0.0.4 (WP14–WP20 补充) — 2026-12-03
+
+- **WP14 受控方案与恢复**：补全 `doctask_plan.rs`、`doctask_store.rs`、`doctask_cli.rs`、`doctask_mcp.rs`（`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛），`it_doctask_plan` 10/10 通过。
+- **WP15 真实控制台抽象**：完成 `src/winconsole.rs`（`RealConsole` 与测试桩），`winconsole::tests` 5/5 通过（`tc970`～`tc974`）。
+- **WP16 Hermes 受控启动与披露检查**：完成 `src/hermes.rs` 与 `entry.rs`（临时覆盖层/指令文件生命周期、环境变量清洗、离散参数传递、`self_check_mcp_serve` 无死锁 EOF 2s 退出、恢复披露检查），`hermes::tests` 4/4 与 `it_hermes_launch` 6/6 通过。
+- **WP17 交互控制台与命令注册表**：完成 `src/console.rs` 与 `doctask_cli.rs`（37 条 `DocCmd` 统一注册、`console` 别名与人工专属退出码 5、收件箱哈希绑定批准），`it_console` 6/6 与 `it_console_binary`（`NFR-044` 实测冷启动 **5.544s** `<= 10s`）通过。
+- **WP18 Windows Shell 文档即任务入口**：完成 `entry.rs` 离散参数启动 `ladon --root <root> console --open <path>`（`CREATE_NEW_CONSOLE`）并同步 `40_WindowsShell菜单与隔离.md`，`entry::tests` 27/27 与 `it_arch_guard` 4/4 通过。
+- **WP19 端到端验收、覆盖率与文档同步**：新增 `tests/it_doctask_owner_day.rs`（`IT-070` / `UAT-01` / `UAT-05` 3/3 通过）；根 crate 全量 `cargo test --locked --offline --all-targets -j 2` 35 个测试目标、435 passed、0 failed、0 ignored；根 crate `cargo-llvm-cov` 行覆盖率 **85.02%**（`.quality/coverage/lcov.info`）；同步 `.quality/` 17 份文档与哈希、`design/{requirements,testcases}.json`、`docs/04_tests/要求追踪_测试管理.xlsx` 及相关设计/测试/操作文档。
+- **WP20 PE 图标嵌入与系统文件图标**：在 `build.rs` 接入 `rc_tool::compile_icon_if_windows()`，`it_build_rc_tool` 5/5、`it_exe_icon` 1/1 通过；`ui-prototype/src/fileicon.rs`（`cargo-llvm-cov --lib` 行覆盖率 **95.75%**）与 `Build-Package.ps1` 验证 `ladon.exe` 和 release `ladon-gui.exe` 均嵌入 `RT_ICON=3` 与 `RT_GROUP_ICON=14`。
+- **已知未完成与门禁说明**：`ST-076`～`ST-089` 手工系统测试仍为 `Not Run`；非提权 Windows shell 下 `ui-prototype` 的 `it_624_root_candidate_links_refused` 因缺少 `SeCreateSymbolicLinkPrivilege` 失败（39/40）；根 crate 总行覆盖率 85.02% 低于 90% 发布门禁，且历史遗留 GUI/云端 P0（`REQ-026, 029, 056, 062, 067, 069, 072, 094` 为 Deferred，`REQ-023, 025, 027, 030, 042, 060, 070` 与 Shell GUI `0x7003` 为 Partial）仍待后续版本闭环。
+
 ## 0.0.4 — 2026-11-27
 
 - 新增文档任务内核（文档即任务）：基线、锚点、批注、任务、状态机与事件哈希链。迁移 004 增加 14 张表；迁移前成对备份数据库与预写日志，已有备份不会被覆盖。
