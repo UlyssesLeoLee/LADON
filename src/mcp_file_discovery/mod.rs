@@ -5,6 +5,7 @@ pub mod chunker;
 pub mod config;
 pub mod embedding;
 pub mod index;
+pub mod mcp_server;
 pub mod reranker;
 pub mod search;
 pub mod tools;

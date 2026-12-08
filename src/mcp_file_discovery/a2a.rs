@@ -1,9 +1,9 @@
 //! A2A (Agent-to-Agent) protocol for collaborative file discovery.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::Result;
 use tokio::net::UdpSocket;
 use tokio::sync::{RwLock, mpsc};
@@ -43,6 +43,16 @@ pub enum A2AMessage {
     },
 }
 
+impl A2AMessage {
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(self)?)
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self> {
+        Ok(serde_json::from_slice(data)?)
+    }
+}
+
 /// A2A peer information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Peer {
@@ -64,6 +74,7 @@ pub struct A2AGateway {
     local_endpoint: String,
     local_capabilities: Vec<String>,
     socket: Option<Arc<UdpSocket>>,
+    // tx: Option<mpsc::Sender<A2AMessage>>, // Not used currently
 }
 
 impl A2AGateway {
@@ -93,23 +104,143 @@ impl A2AGateway {
         let socket = UdpSocket::bind(&self.config.listen_addr).await?;
         let local_addr = socket.local_addr()?;
         tracing::info!("A2A gateway listening on {}", local_addr);
-        
+
         self.socket = Some(Arc::new(socket));
-        
+
         // Start multicast listener
         self.start_multicast_listener().await?;
-        
+
         // Start peer cleanup task
         self.start_peer_cleanup().await;
-        
+
+        // Start heartbeat task
+        self.start_heartbeat().await;
+
         Ok(())
     }
 
     async fn start_multicast_listener(&self) -> Result<()> {
-        // TODO: Implement multicast listener
-        // For now, just log
-        tracing::info!("A2A multicast listener started on {}", self.config.discovery_addr);
+        let socket = Arc::clone(self.socket.as_ref().unwrap());
+        let peers = Arc::clone(&self.peers);
+        let config = Arc::clone(&self.config);
+        let local_agent_id = self.local_agent_id.clone();
+
+        let discovery_addr: SocketAddr = self.config.discovery_addr.parse()?;
+        let multicast_ip = match discovery_addr.ip() {
+            IpAddr::V4(ip) => ip,
+            IpAddr::V6(_) => return Err(anyhow::anyhow!("IPv6 multicast not supported yet")),
+        };
+
+        // Join multicast group
+        socket.join_multicast_v4(multicast_ip, Ipv4Addr::UNSPECIFIED)?;
+
+        let (tx, mut rx) = mpsc::channel::<(Vec<u8>, SocketAddr)>(1000);
+
+        // Spawn receive task
+        let socket_clone = Arc::clone(&socket);
+        tokio::spawn(async move {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                match socket_clone.recv_from(&mut buf).await {
+                    Ok((len, addr)) => {
+                        let data = buf[..len].to_vec();
+                        let _ = tx.send((data, addr)).await;
+                    }
+                    Err(e) => {
+                        tracing::warn!("A2A recv error: {}", e);
+                    }
+                }
+            }
+        });
+
+        // Spawn message processing task
+        let peers_clone = Arc::clone(&peers);
+        let config_clone = Arc::clone(&config);
+        let local_agent_id_clone = local_agent_id.clone();
+        tokio::spawn(async move {
+            while let Some((data, addr)) = rx.recv().await {
+                if let Ok(msg) = A2AMessage::decode(&data) {
+                    Self::process_message(msg, addr, &peers_clone, &config_clone, &local_agent_id_clone).await;
+                }
+            }
+        });
+
+        tracing::info!("A2A multicast listener started on {}", discovery_addr);
         Ok(())
+    }
+
+    async fn process_message(
+        msg: A2AMessage,
+        from: SocketAddr,
+        peers: &Arc<RwLock<HashMap<String, Peer>>>,
+        config: &Arc<crate::mcp_file_discovery::config::A2AConfig>,
+        local_agent_id: &str,
+    ) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+
+        match msg {
+            A2AMessage::Advertise { agent_id, agent_name, capabilities, endpoint, ttl } => {
+                if agent_id == local_agent_id {
+                    return; // Ignore own advertisements
+                }
+
+                let mut peers_guard = peers.write().await;
+                if peers_guard.len() >= config.max_peers {
+                    tracing::warn!("Max peers reached, ignoring advertise from {}", agent_id);
+                    return;
+                }
+
+                let expires_at = now + ttl as u64;
+                let agent_id_for_log = agent_id.clone();
+                let peer = Peer {
+                    agent_id: agent_id.clone(),
+                    agent_name,
+                    capabilities,
+                    endpoint,
+                    last_seen: now,
+                    expires_at,
+                };
+                peers_guard.insert(agent_id, peer);
+                tracing::debug!("Discovered peer: {}", agent_id_for_log);
+            }
+            A2AMessage::Heartbeat { agent_id } => {
+                if agent_id == local_agent_id {
+                    return;
+                }
+                let mut peers_guard = peers.write().await;
+                if let Some(peer) = peers_guard.get_mut(&agent_id) {
+                    peer.last_seen = now;
+                    peer.expires_at = now + config.ttl_seconds;
+                }
+            }
+            A2AMessage::Query { query_id, query, capabilities, sender_id, sender_name, sender_endpoint, ttl } => {
+                if sender_id == local_agent_id {
+                    return;
+                }
+
+                // Update peer info
+                {
+                    let mut peers_guard = peers.write().await;
+                    let peer = peers_guard.entry(sender_id.clone()).or_insert(Peer {
+                        agent_id: sender_id.clone(),
+                        agent_name: sender_name.clone(),
+                        capabilities: capabilities.clone(),
+                        endpoint: sender_endpoint.clone(),
+                        last_seen: now,
+                        expires_at: now + config.ttl_seconds,
+                    });
+                    peer.last_seen = now;
+                    peer.expires_at = now + config.ttl_seconds;
+                }
+
+                // TODO: Process query and send response
+                tracing::debug!("Received query {} from {}", query_id, sender_id);
+            }
+            A2AMessage::Response { query_id, responder_id, responder_name, results, latency_ms } => {
+                tracing::debug!("Received response for query {} from {}", query_id, responder_id);
+                // TODO: Handle response aggregation
+            }
+        }
     }
 
     async fn start_peer_cleanup(&self) {
@@ -120,12 +251,39 @@ impl A2AGateway {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             loop {
                 interval.tick().await;
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
                     .unwrap()
                     .as_secs();
                 let mut peers_guard = peers.write().await;
                 peers_guard.retain(|_, peer| peer.expires_at > now);
+            }
+        });
+    }
+
+    async fn start_heartbeat(&self) {
+        let socket = Arc::clone(self.socket.as_ref().unwrap());
+        let config = Arc::clone(&self.config);
+        let agent_id = self.local_agent_id.clone();
+        let agent_name = self.local_agent_name.clone();
+        let capabilities = self.local_capabilities.clone();
+        let endpoint = self.local_endpoint.clone();
+        let ttl = self.config.ttl_seconds;
+
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(ttl / 3));
+            loop {
+                interval.tick().await;
+
+                let msg = A2AMessage::Heartbeat {
+                    agent_id: agent_id.clone(),
+                };
+
+                if let Ok(data) = msg.encode() {
+                    if let Ok(addr) = config.discovery_addr.parse::<SocketAddr>() {
+                        let _ = socket.send_to(&data, addr).await;
+                    }
+                }
             }
         });
     }
@@ -139,11 +297,33 @@ impl A2AGateway {
         max_responders: usize,
     ) -> Result<A2AQueryResult> {
         let query_id = uuid::Uuid::new_v4().to_string();
-        
-        // For now, just search locally
+
+        // Search locally
         let local_results = self.search_engine
             .search(query, "hybrid", 0.7, max_responders, true, false, serde_json::json!({}))
             .await?;
+
+        // Broadcast query to peers
+        if let Some(socket) = &self.socket {
+            let msg = A2AMessage::Query {
+                query_id: query_id.clone(),
+                query: query.to_string(),
+                capabilities,
+                sender_id: self.local_agent_id.clone(),
+                sender_name: self.local_agent_name.clone(),
+                sender_endpoint: self.local_endpoint.clone(),
+                ttl: 3,
+            };
+
+            if let Ok(data) = msg.encode() {
+                if let Ok(addr) = self.config.discovery_addr.parse::<SocketAddr>() {
+                    let _ = socket.send_to(&data, addr).await;
+                }
+            }
+        }
+
+        // Wait for responses (simplified - in production would collect responses)
+        tokio::time::sleep(Duration::from_millis(timeout_ms)).await;
 
         Ok(A2AQueryResult {
             responses: vec![A2AResponse {
@@ -158,9 +338,29 @@ impl A2AGateway {
 
     /// Advertise capabilities to the network.
     pub async fn advertise(&self, capabilities: Vec<String>, endpoint: String, ttl_seconds: u64) -> Result<()> {
-        // TODO: Send advertise message via multicast
-        tracing::info!("Advertising capabilities: {:?}", capabilities);
+        let msg = A2AMessage::Advertise {
+            agent_id: self.local_agent_id.clone(),
+            agent_name: self.local_agent_name.clone(),
+            capabilities,
+            endpoint,
+            ttl: ttl_seconds as u32,
+        };
+
+        if let Some(socket) = &self.socket {
+            if let Ok(data) = msg.encode() {
+                if let Ok(addr) = self.config.discovery_addr.parse::<SocketAddr>() {
+                    socket.send_to(&data, addr).await?;
+                }
+            }
+        }
+
         Ok(())
+    }
+
+    /// Get known peers.
+    pub async fn peers(&self) -> Vec<Peer> {
+        let peers_guard = self.peers.read().await;
+        peers_guard.values().cloned().collect()
     }
 }
 
@@ -195,12 +395,31 @@ mod tests {
             sender_endpoint: "127.0.0.1:1234".to_string(),
             ttl: 3,
         };
-        
+
         let json = serde_json::to_string(&msg).unwrap();
         let parsed: A2AMessage = serde_json::from_str(&json).unwrap();
-        
+
         match parsed {
             A2AMessage::Query { query_id, .. } => assert_eq!(query_id, "test"),
+            _ => panic!("Wrong message type"),
+        }
+    }
+
+    #[test]
+    fn test_a2a_message_encode_decode() {
+        let msg = A2AMessage::Advertise {
+            agent_id: "agent1".to_string(),
+            agent_name: "Agent 1".to_string(),
+            capabilities: vec!["search".to_string()],
+            endpoint: "127.0.0.1:1234".to_string(),
+            ttl: 300,
+        };
+
+        let encoded = msg.encode().unwrap();
+        let decoded = A2AMessage::decode(&encoded).unwrap();
+
+        match decoded {
+            A2AMessage::Advertise { agent_id, .. } => assert_eq!(agent_id, "agent1"),
             _ => panic!("Wrong message type"),
         }
     }

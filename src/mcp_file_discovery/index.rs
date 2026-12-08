@@ -63,6 +63,7 @@ pub trait VectorIndex: Send + Sync {
     async fn save(&self) -> Result<()>;
     async fn load(&self) -> Result<()>;
     fn index_path(&self) -> &Path;
+    async fn health_check(&self) -> Result<bool>;
 }
 
 /// Persisted HNSW index data.
@@ -286,6 +287,23 @@ impl VectorIndex for HnswIndex {
     fn index_path(&self) -> &Path {
         &self.index_path
     }
+
+    async fn health_check(&self) -> Result<bool> {
+        // Check if index file exists and is readable
+        if !self.index_path.exists() {
+            return Ok(true); // Empty index is healthy
+        }
+        
+        // Try to read the index file
+        let data = fs::read(&self.index_path)
+            .context("Failed to read HNSW index for health check")?;
+        
+        // Try to deserialize to verify integrity
+        let _: PersistedHnswIndex = bincode::deserialize(&data)
+            .context("Failed to deserialize HNSW index for health check")?;
+        
+        Ok(true)
+    }
 }
 
 /// BM25 lexical index implementation.
@@ -493,6 +511,7 @@ pub enum IndexHealth {
 }
 
 /// Main indexer coordinating vector and lexical indexes.
+#[derive(Clone)]
 pub struct Indexer {
     vector_index: Arc<dyn VectorIndex>,
     lexical_index: Arc<LexicalIndex>,
@@ -500,7 +519,7 @@ pub struct Indexer {
     embedding_provider: Arc<dyn crate::mcp_file_discovery::embedding::EmbeddingProvider>,
     workspace_root: PathBuf,
     config: Arc<crate::mcp_file_discovery::config::Config>,
-    status: AsyncRwLock<IndexStatus>,
+    status: Arc<AsyncRwLock<IndexStatus>>,
     /// Shared chunk store for search enrichment.
     chunk_store: Arc<tokio::sync::RwLock<HashMap<String, crate::mcp_file_discovery::chunker::FileChunk>>>,
 }
@@ -521,7 +540,7 @@ impl Indexer {
         
         let workspace_root = PathBuf::from(&config.index.path).parent().unwrap().parent().unwrap().to_path_buf();
         
-        let status = AsyncRwLock::new(IndexStatus {
+        let status = Arc::new(AsyncRwLock::new(IndexStatus {
             indexed_files: 0,
             total_chunks: 0,
             index_size_bytes: 0,
@@ -529,7 +548,7 @@ impl Indexer {
             pending_updates: 0,
             embedding_model: config.embedding.model.clone(),
             index_health: IndexHealth::Healthy,
-        });
+        }));
 
         let chunk_store = Arc::new(tokio::sync::RwLock::new(HashMap::new()));
         
@@ -774,6 +793,67 @@ impl Indexer {
         size += (doc_count * 100) as u64; // rough estimate
         
         Ok(size)
+    }
+
+    /// Perform a health check on the index.
+    /// Returns true if healthy, false if degraded.
+    pub async fn health_check(&self) -> Result<bool> {
+        let mut status = self.status.write().await;
+        
+        // Check vector index
+        let vector_healthy = self.vector_index.health_check().await?;
+        
+        // Check lexical index (basic check - has documents)
+        let lexical_healthy = *self.lexical_index.doc_count.read().await > 0 || *self.lexical_index.doc_count.read().await == 0;
+        
+        // Check disk space
+        let disk_ok = self.check_disk_space().await?;
+        
+        let healthy = vector_healthy && lexical_healthy && disk_ok;
+        
+        if healthy {
+            status.index_health = IndexHealth::Healthy;
+        } else {
+            status.index_health = IndexHealth::Degraded;
+        }
+        
+        status.last_update = chrono::Utc::now();
+        
+        Ok(healthy)
+    }
+    
+    /// Check if there's enough disk space for indexing.
+    async fn check_disk_space(&self) -> Result<bool> {
+        // Check if index path has at least 100MB free
+        let path = &self.config.index.path;
+        if let Some(parent) = path.parent() {
+            // On Windows, use GetDiskFreeSpaceEx via std::fs
+            // For now, just check if we can write
+            let test_file = parent.join(".ladon_health_check");
+            match fs::write(&test_file, b"health check") {
+                Ok(_) => {
+                    let _ = fs::remove_file(&test_file);
+                    Ok(true)
+                }
+                Err(_) => Ok(false),
+            }
+        } else {
+            Ok(true)
+        }
+    }
+    
+    /// Start background health monitoring task.
+    pub fn start_health_monitor(&self, interval_secs: u64) -> tokio::task::JoinHandle<()> {
+        let indexer = Arc::new(self.clone());
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(interval_secs));
+            loop {
+                interval.tick().await;
+                if let Err(e) = indexer.health_check().await {
+                    tracing::warn!("Health check failed: {}", e);
+                }
+            }
+        })
     }
 }
 

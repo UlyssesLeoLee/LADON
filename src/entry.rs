@@ -127,6 +127,8 @@ pub enum Command {
         #[arg(long)]
         global_ignore: Option<PathBuf>,
     },
+    /// Runs the MCP server for AI-assisted file discovery on standard input and output.
+    FileDiscoveryMcpServe,
     /// Hermes CLI diagnostics, manual configuration printing, and session history.
     Hermes(hermes::HermesArgs),
     /// Interactive or scripted LADON document-task console.
@@ -414,6 +416,10 @@ pub async fn run<H: Host>(cli: Cli, host: &H) -> Result<()> {
             }
             Ok(())
         }
+        Command::FileDiscoveryMcpServe => {
+            crate::mcp_file_discovery::mcp_server::serve().await?;
+            Ok(())
+        }
         cmd => {
             let engine = Engine::open(&root).await?;
             command(host, &engine, cmd).await
@@ -424,6 +430,7 @@ pub async fn run<H: Host>(cli: Cli, host: &H) -> Result<()> {
 /// Runs a command that operates on an open workspace.
 async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()> {
     match cmd {
+        Command::FileDiscoveryMcpServe => unreachable!("handled by run"),
         Command::AgentCapabilities => {
             println!(
                 "{}",

@@ -126,6 +126,10 @@ pub struct RerankOutput {
     pub query_time_ms: u64,
 }
 
+/// Index status tool input (empty for no-arg tool).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct IndexStatusInput {}
+
 /// Index status tool output.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct IndexStatusOutput {
