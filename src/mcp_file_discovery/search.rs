@@ -131,7 +131,7 @@ impl SearchEngine {
     }
 
     async fn lexical_search(&self, query: &str, top_k: usize) -> Result<Vec<(String, f32)>> {
-        Ok(self.lexical_index.search(query, top_k).await)
+        self.lexical_index.search(query, top_k).await
     }
 
     fn parse_filter(&self, filters: &serde_json::Value) -> IndexFilter {
