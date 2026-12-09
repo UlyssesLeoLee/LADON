@@ -196,4 +196,157 @@ mod tests {
         assert_eq!(scores.len(), 1);
         assert_eq!(scores[0], 0.5);
     }
+
+    #[tokio::test]
+    async fn test_local_reranker_jaccard_scoring() {
+        let reranker = LocalCrossEncoderReranker::new("test-model").unwrap();
+        
+        let candidates = vec![
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "1".to_string(),
+                path: "src/auth.rs".to_string(),
+                snippet: "pub fn authenticate user password login".to_string(),
+            },
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "2".to_string(),
+                path: "src/db.rs".to_string(),
+                snippet: "pub fn connect query database".to_string(),
+            },
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "3".to_string(),
+                path: "src/utils.rs".to_string(),
+                snippet: "pub fn format error message".to_string(),
+            },
+        ];
+        
+        let scores = reranker.rerank("authenticate user password", &candidates).await.unwrap();
+        assert_eq!(scores.len(), 3);
+        
+        // First candidate should have highest score (contains "authenticate", "user", "password")
+        assert!(scores[0] > scores[1]);
+        assert!(scores[0] > scores[2]);
+    }
+
+    #[tokio::test]
+    async fn test_local_reranker_path_boost() {
+        let reranker = LocalCrossEncoderReranker::new("test-model").unwrap();
+        
+        let candidates = vec![
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "1".to_string(),
+                path: "src/main.rs".to_string(),
+                snippet: "fn foo()".to_string(),
+            },
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "2".to_string(),
+                path: "src/auth.rs".to_string(),
+                snippet: "fn bar()".to_string(),
+            },
+        ];
+        
+        let scores = reranker.rerank("auth", &candidates).await.unwrap();
+        assert_eq!(scores.len(), 2);
+        
+        // Second candidate should score higher due to path containing "auth"
+        assert!(scores[1] > scores[0]);
+    }
+
+    #[tokio::test]
+    async fn test_llm_reranker() {
+        let reranker = LlmReranker::new("test-llm");
+        let candidates = vec![
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "1".to_string(),
+                path: "a.rs".to_string(),
+                snippet: "fn foo()".to_string(),
+            },
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "2".to_string(),
+                path: "b.rs".to_string(),
+                snippet: "fn bar()".to_string(),
+            },
+        ];
+        
+        let scores = reranker.rerank("test query", &candidates).await.unwrap();
+        assert_eq!(scores.len(), 2);
+        assert_eq!(scores[0], 0.5);
+        assert_eq!(scores[1], 0.5);
+        assert_eq!(reranker.model_name(), "test-llm");
+    }
+
+    #[tokio::test]
+    async fn test_reranker_factory_local() {
+        let config = crate::mcp_file_discovery::config::RerankerConfig {
+            enabled: true,
+            model: "local:bge-reranker-base".to_string(),
+            top_k: 10,
+        };
+        
+        let reranker = create_reranker(&config).unwrap();
+        assert!(reranker.model_name().contains("bge-reranker-base"));
+    }
+
+    #[tokio::test]
+    async fn test_reranker_factory_llm() {
+        let config = crate::mcp_file_discovery::config::RerankerConfig {
+            enabled: true,
+            model: "llm:llama3".to_string(),
+            top_k: 10,
+        };
+        
+        let reranker = create_reranker(&config).unwrap();
+        assert_eq!(reranker.model_name(), "llama3");
+    }
+
+    #[tokio::test]
+    async fn test_reranker_factory_noop() {
+        let config = crate::mcp_file_discovery::config::RerankerConfig {
+            enabled: true,
+            model: "noop".to_string(),
+            top_k: 10,
+        };
+        
+        let reranker = create_reranker(&config).unwrap();
+        assert_eq!(reranker.model_name(), "noop");
+    }
+
+    #[tokio::test]
+    async fn test_reranker_factory_unknown() {
+        let config = crate::mcp_file_discovery::config::RerankerConfig {
+            enabled: true,
+            model: "unknown:model".to_string(),
+            top_k: 10,
+        };
+        
+        let result = create_reranker(&config);
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("Unknown reranker model type"));
+    }
+
+    #[tokio::test]
+    async fn test_empty_candidates() {
+        let reranker = LocalCrossEncoderReranker::new("test").unwrap();
+        let candidates = vec![];
+        
+        let scores = reranker.rerank("query", &candidates).await.unwrap();
+        assert!(scores.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_case_insensitive_matching() {
+        let reranker = LocalCrossEncoderReranker::new("test").unwrap();
+        
+        let candidates = vec![
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "1".to_string(),
+                path: "a.rs".to_string(),
+                snippet: "FN MAIN() { PRINTLN!(\"HELLO\") }".to_string(),
+            },
+        ];
+        
+        let scores = reranker.rerank("fn main println", &candidates).await.unwrap();
+        assert_eq!(scores.len(), 1);
+        // Should match despite case differences
+        assert!(scores[0] > 0.0);
+    }
 }

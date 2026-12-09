@@ -350,11 +350,136 @@ impl SearchEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp_file_discovery::config::Config;
+    use std::sync::Arc;
 
     #[tokio::test]
     async fn test_search_engine_creation() {
-        let config = Arc::new(crate::mcp_file_discovery::config::Config::default());
+        let config = Arc::new(Config::default());
         let engine = SearchEngine::new(&config).await;
         assert!(engine.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_search_empty_query() {
+        let config = Arc::new(Config::default());
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        let results = engine.search("", "hybrid", 0.7, 10, false, false, serde_json::json!({})).await.unwrap();
+        assert!(results.is_empty());
+        
+        let results = engine.search("   ", "hybrid", 0.7, 10, false, false, serde_json::json!({})).await.unwrap();
+        assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_search_modes() {
+        let config = Arc::new(Config::default());
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        // Test semantic mode
+        let results = engine.search("test", "semantic", 0.7, 10, false, false, serde_json::json!({})).await.unwrap();
+        assert!(results.is_empty()); // Empty index
+        
+        // Test lexical mode
+        let results = engine.search("test", "lexical", 0.7, 10, false, false, serde_json::json!({})).await.unwrap();
+        assert!(results.is_empty());
+        
+        // Test hybrid mode
+        let results = engine.search("test", "hybrid", 0.7, 10, false, false, serde_json::json!({})).await.unwrap();
+        assert!(results.is_empty());
+        
+        // Test invalid mode defaults to hybrid
+        let results = engine.search("test", "invalid", 0.7, 10, false, false, serde_json::json!({})).await.unwrap();
+        assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_search_with_filters() {
+        let config = Arc::new(Config::default());
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        let results = engine.search(
+            "test", 
+            "hybrid", 
+            0.7, 
+            10, 
+            false, 
+            false, 
+            serde_json::json!({
+                "path_prefix": "src/",
+                "file_types": ["rs"],
+                "size_range": [0, 10000]
+            })
+        ).await.unwrap();
+        
+        assert!(results.is_empty()); // Empty index
+    }
+
+    #[tokio::test]
+    async fn test_similar_by_file_id() {
+        let config = Arc::new(Config::default());
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        let results = engine.similar_by_file_id("nonexistent", 10, true).await.unwrap();
+        assert!(results.is_empty());
+        
+        let results = engine.similar_by_file_id("nonexistent", 10, false).await.unwrap();
+        assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_similar_by_content() {
+        let config = Arc::new(Config::default());
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        let results = engine.similar_by_content("fn main() {}", 10).await.unwrap();
+        assert!(results.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_rerank_disabled() {
+        let config = Arc::new(Config::default());
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        let candidates = vec![
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "1".to_string(),
+                path: "a.rs".to_string(),
+                snippet: "fn foo()".to_string(),
+            }
+        ];
+        
+        let result = engine.rerank("test", candidates, None).await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("Reranker not enabled"));
+    }
+
+    #[tokio::test]
+    async fn test_rerank_enabled() {
+        let mut config = Config::default();
+        config.reranker.enabled = true;
+        config.reranker.model = "noop".to_string();
+        let config = Arc::new(config);
+        
+        let engine = SearchEngine::new(&config).await.unwrap();
+        
+        let candidates = vec![
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "1".to_string(),
+                path: "a.rs".to_string(),
+                snippet: "fn foo()".to_string(),
+            },
+            crate::mcp_file_discovery::index::RerankCandidate {
+                file_id: "2".to_string(),
+                path: "b.rs".to_string(),
+                snippet: "fn bar()".to_string(),
+            }
+        ];
+        
+        let results = engine.rerank("test", candidates, None).await.unwrap();
+        assert_eq!(results.len(), 2);
+        // Should be sorted by score
+        assert!(results[0].score >= results[1].score);
     }
 }

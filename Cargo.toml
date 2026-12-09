@@ -52,6 +52,11 @@ schemars = "0.8"
 
 [dev-dependencies]
 tempfile = "3"
+criterion = "0.5"
+
+[[bench]]
+name = "file_discovery_benchmarks"
+harness = false
 
 [workspace]
 

@@ -84,6 +84,12 @@ impl Chunker {
     }
 }
 
+impl Default for Chunker {
+    fn default() -> Self {
+        Self::new(ChunkerConfig::default())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,10 +116,101 @@ mod tests {
         let chunks = chunker.chunk_file("test", &file).unwrap();
         assert!(!chunks.is_empty());
     }
-}
 
-impl Default for Chunker {
-    fn default() -> Self {
-        Self::new(ChunkerConfig::default())
+    #[test]
+    fn test_chunk_text_basic() {
+        let chunker = Chunker::new(ChunkerConfig { chunk_size: 2, chunk_overlap: 0 });
+        let text = "line1\nline2\nline3\nline4";
+        let chunks = chunker.chunk_text("test", text).unwrap();
+        
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].content, "line1\nline2");
+        assert_eq!(chunks[1].content, "line3\nline4");
+        assert_eq!(chunks[0].start_line, 1);
+        assert_eq!(chunks[0].end_line, 2);
+        assert_eq!(chunks[1].start_line, 3);
+        assert_eq!(chunks[1].end_line, 4);
+    }
+
+    #[test]
+    fn test_chunk_text_with_overlap() {
+        let chunker = Chunker::new(ChunkerConfig { chunk_size: 3, chunk_overlap: 1 });
+        let text = "line1\nline2\nline3\nline4\nline5\nline6";
+        let chunks = chunker.chunk_text("test", text).unwrap();
+        
+        // With overlap=1, chunks should overlap
+        assert!(chunks.len() >= 2);
+        
+        // Check that chunks have proper IDs
+        for chunk in &chunks {
+            assert!(chunk.chunk_id.starts_with("test#chunk"));
+        }
+    }
+
+    #[test]
+    fn test_chunk_text_empty() {
+        let chunker = Chunker::default();
+        let text = "";
+        let chunks = chunker.chunk_text("test", text).unwrap();
+        assert!(chunks.is_empty());
+    }
+
+    #[test]
+    fn test_chunk_text_single_line() {
+        let chunker = Chunker::default();
+        let text = "single line";
+        let chunks = chunker.chunk_text("test", text).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].content, "single line");
+    }
+
+    #[test]
+    fn test_chunk_text_no_trailing_newline() {
+        let chunker = Chunker::new(ChunkerConfig { chunk_size: 2, chunk_overlap: 0 });
+        let text = "line1\nline2\nline3"; // No trailing newline
+        let chunks = chunker.chunk_text("test", text).unwrap();
+        
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].content, "line1\nline2");
+        assert_eq!(chunks[1].content, "line3");
+    }
+
+    #[test]
+    fn test_chunk_file_large() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("large.rs");
+        
+        // Create a file with many lines
+        let content = (1..=1000).map(|i| format!("fn func_{}() {{}}", i)).collect::<Vec<_>>().join("\n");
+        fs::write(&file, content).unwrap();
+        
+        let chunker = Chunker::new(ChunkerConfig { chunk_size: 100, chunk_overlap: 10 });
+        let chunks = chunker.chunk_file("large.rs", &file).unwrap();
+        
+        assert!(!chunks.is_empty());
+        assert!(chunks.len() <= 11); // ~1000 lines / 100 chunk_size + 1
+    }
+
+    #[test]
+    fn test_chunk_metadata() {
+        let chunker = Chunker::default();
+        let text = "fn main() {\n    println!(\"hello\");\n}";
+        let chunks = chunker.chunk_text("test.rs", text).unwrap();
+        
+        for chunk in &chunks {
+            assert_eq!(chunk.file_id, "test.rs");
+            assert!(!chunk.chunk_id.is_empty());
+            assert!(chunk.start_line > 0);
+            assert!(chunk.end_line >= chunk.start_line);
+            assert!(chunk.end_byte > chunk.start_byte);
+            assert!(chunk.metadata.is_object());
+        }
+    }
+
+    #[test]
+    fn test_chunker_config_default() {
+        let config = ChunkerConfig::default();
+        assert_eq!(config.chunk_size, 512);
+        assert_eq!(config.chunk_overlap, 50);
     }
 }

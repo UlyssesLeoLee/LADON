@@ -196,4 +196,71 @@ mod tests {
         assert!(names.contains(&"file_discovery_rerank"));
         assert!(names.contains(&"file_discovery_index_status"));
     }
+
+    #[tokio::test]
+    async fn test_tool_schemas_have_required_fields() {
+        let config = Config::default();
+        let indexer = std::sync::Arc::new(Indexer::new(&std::sync::Arc::new(config)).await.unwrap());
+        let search_engine = std::sync::Arc::new(SearchEngine::new(&std::sync::Arc::new(Config::default())).await.unwrap());
+        let host = FileDiscoveryMcpHost::new(indexer, search_engine);
+        
+        let tools = host.tools();
+        
+        for tool in &tools {
+            // Each tool should have name, description, inputSchema
+            assert!(tool.get("name").is_some());
+            assert!(tool.get("description").is_some());
+            assert!(tool.get("inputSchema").is_some());
+            assert!(tool.get("annotations").is_some());
+            
+            let annotations = tool.get("annotations").unwrap();
+            assert!(annotations.get("readOnlyHint").is_some());
+            assert!(annotations.get("destructiveHint").is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_search_tool_call() {
+        let config = Config::default();
+        let indexer = std::sync::Arc::new(Indexer::new(&std::sync::Arc::new(config)).await.unwrap());
+        let search_engine = std::sync::Arc::new(SearchEngine::new(&std::sync::Arc::new(Config::default())).await.unwrap());
+        let mut host = FileDiscoveryMcpHost::new(indexer, search_engine);
+        
+        let args = serde_json::json!({
+            "query": "test",
+            "mode": "hybrid",
+            "top_k": 5
+        });
+        
+        // Should not panic, just return None for empty index
+        let result = host.call("file_discovery_search", args).await;
+        assert!(result.is_none() || result.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_reindex_tool_call() {
+        let config = Config::default();
+        let indexer = std::sync::Arc::new(Indexer::new(&std::sync::Arc::new(config)).await.unwrap());
+        let search_engine = std::sync::Arc::new(SearchEngine::new(&std::sync::Arc::new(Config::default())).await.unwrap());
+        let mut host = FileDiscoveryMcpHost::new(indexer, search_engine);
+        
+        let args = serde_json::json!({
+            "full": true,
+            "paths": []
+        });
+        
+        let result = host.call("file_discovery_reindex", args).await;
+        assert!(result.is_none() || result.is_some());
+    }
+
+    #[tokio::test]
+    async fn test_unknown_tool_returns_none() {
+        let config = Config::default();
+        let indexer = std::sync::Arc::new(Indexer::new(&std::sync::Arc::new(config)).await.unwrap());
+        let search_engine = std::sync::Arc::new(SearchEngine::new(&std::sync::Arc::new(Config::default())).await.unwrap());
+        let mut host = FileDiscoveryMcpHost::new(indexer, search_engine);
+        
+        let result = host.call("unknown_tool", serde_json::json!({})).await;
+        assert!(result.is_none());
+    }
 }

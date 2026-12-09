@@ -340,6 +340,8 @@ fn default_true() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp_file_discovery::index::{SearchResult, MatchedChunk};
+    use std::sync::Arc;
 
     #[test]
     fn test_search_input_defaults() {
@@ -349,5 +351,165 @@ mod tests {
         assert_eq!(input.top_k, 10);
         assert!(!input.rerank);
         assert!(!input.include_chunks);
+    }
+
+    #[test]
+    fn test_search_input_custom_values() {
+        let input: SearchInput = serde_json::from_str(r#"{"query": "test", "mode": "semantic", "alpha": 0.5, "top_k": 20, "rerank": true, "include_chunks": true, "filters": {"path_prefix": "src/"}}"#).unwrap();
+        assert_eq!(input.mode, SearchMode::Semantic);
+        assert_eq!(input.alpha, 0.5);
+        assert_eq!(input.top_k, 20);
+        assert!(input.rerank);
+        assert!(input.include_chunks);
+        assert_eq!(input.filters["path_prefix"], "src/");
+    }
+
+    #[test]
+    fn test_reindex_input_defaults() {
+        let input: ReindexInput = serde_json::from_str(r#"{}"#).unwrap();
+        assert!(!input.full);
+        assert!(input.paths.is_empty());
+    }
+
+    #[test]
+    fn test_reindex_input_full() {
+        let input: ReindexInput = serde_json::from_str(r#"{"full": true, "paths": ["src/main.rs"]}"#).unwrap();
+        assert!(input.full);
+        assert_eq!(input.paths, vec!["src/main.rs"]);
+    }
+
+    #[test]
+    fn test_similar_input_with_file_id() {
+        let input: SimilarInput = serde_json::from_str(r#"{"file_id": "test", "top_k": 5, "exclude_self": false}"#).unwrap();
+        assert_eq!(input.file_id, Some("test".to_string()));
+        assert_eq!(input.content, None);
+        assert_eq!(input.top_k, 5);
+        assert!(!input.exclude_self);
+    }
+
+    #[test]
+    fn test_similar_input_with_content() {
+        let input: SimilarInput = serde_json::from_str(r#"{"content": "fn main() {}", "top_k": 3}"#).unwrap();
+        assert_eq!(input.file_id, None);
+        assert_eq!(input.content, Some("fn main() {}".to_string()));
+        assert_eq!(input.top_k, 3);
+        assert!(input.exclude_self); // default true
+    }
+
+    #[test]
+    fn test_rerank_input() {
+        let input: RerankInput = serde_json::from_str(r#"{"query": "test", "candidates": [{"file_id": "1", "path": "a.rs", "snippet": "fn a()"}], "model": "local:reranker"}"#).unwrap();
+        assert_eq!(input.query, "test");
+        assert_eq!(input.candidates.len(), 1);
+        assert_eq!(input.candidates[0].file_id, "1");
+        assert_eq!(input.model, Some("local:reranker".to_string()));
+    }
+
+    #[test]
+    fn test_index_status_input() {
+        let input: IndexStatusInput = serde_json::from_str(r#"{}"#).unwrap();
+        let _ = input; // Just test deserialization works
+    }
+
+    #[tokio::test]
+    async fn test_search_tool_execute() {
+        let config = Arc::new(crate::mcp_file_discovery::config::Config::default());
+        let search_engine = Arc::new(SearchEngine::new(&config).await.unwrap());
+        let tool = SearchTool::new(search_engine);
+        
+        let input = SearchInput {
+            query: "test".to_string(),
+            mode: SearchMode::Hybrid,
+            alpha: 0.7,
+            top_k: 10,
+            rerank: false,
+            include_chunks: false,
+            filters: serde_json::json!({}),
+        };
+        
+        let output = tool.execute(input).await.unwrap();
+        assert!(output.results.is_empty()); // Empty index
+        assert!(output.query_time_ms >= 0);
+    }
+
+    #[tokio::test]
+    async fn test_reindex_tool_execute() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = Arc::new(crate::mcp_file_discovery::config::Config {
+            index: crate::mcp_file_discovery::config::IndexConfig {
+                path: temp_dir.path().join(".ladon").join("index").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            watcher: crate::mcp_file_discovery::config::WatcherConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let indexer = Arc::new(Indexer::new(&config).await.unwrap());
+        let tool = ReindexTool::new(indexer);
+        
+        let input = ReindexInput { full: true, paths: vec![] };
+        let output = tool.execute(input).await.unwrap();
+        assert_eq!(output.status, "completed");
+        assert!(output.duration_ms >= 0);
+    }
+
+    #[tokio::test]
+    async fn test_similar_tool_execute_error() {
+        let config = Arc::new(crate::mcp_file_discovery::config::Config::default());
+        let search_engine = Arc::new(SearchEngine::new(&config).await.unwrap());
+        let tool = SimilarTool::new(search_engine);
+        
+        let input = SimilarInput {
+            file_id: None,
+            content: None,
+            top_k: 10,
+            exclude_self: true,
+        };
+        
+        let result = tool.execute(input).await;
+        assert!(result.is_err());
+        assert!(result.unwrap_err().to_string().contains("Either file_id or content must be provided"));
+    }
+
+    #[tokio::test]
+    async fn test_rerank_tool_execute() {
+        let config = Arc::new(crate::mcp_file_discovery::config::Config::default());
+        let search_engine = Arc::new(SearchEngine::new(&config).await.unwrap());
+        let tool = RerankTool::new(search_engine);
+        
+        let input = RerankInput {
+            query: "test".to_string(),
+            candidates: vec![],
+            model: None,
+        };
+        
+        let output = tool.execute(input).await.unwrap();
+        assert!(output.results.is_empty());
+        assert!(output.query_time_ms >= 0);
+    }
+
+    #[tokio::test]
+    async fn test_index_status_tool_execute() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = Arc::new(crate::mcp_file_discovery::config::Config {
+            index: crate::mcp_file_discovery::config::IndexConfig {
+                path: temp_dir.path().join(".ladon").join("index").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            watcher: crate::mcp_file_discovery::config::WatcherConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let indexer = Arc::new(Indexer::new(&config).await.unwrap());
+        let tool = IndexStatusTool::new(indexer);
+        
+        let output = tool.execute().await.unwrap();
+        assert_eq!(output.indexed_files, 0);
+        assert_eq!(output.total_chunks, 0);
+        assert!(output.health == "Healthy" || output.health == "Degraded");
     }
 }

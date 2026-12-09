@@ -249,4 +249,105 @@ mod tests {
         let parsed: Config = toml::from_str(&toml).unwrap();
         assert_eq!(parsed.embedding.model, config.embedding.model);
     }
+
+    #[test]
+    fn test_embedding_config_defaults() {
+        let config = EmbeddingConfig::default();
+        assert_eq!(config.model, "local:bge-small-en-v1.5");
+        assert_eq!(config.dimensions, 384);
+        assert_eq!(config.batch_size, 32);
+        assert_eq!(config.chunk_size, 512);
+        assert_eq!(config.chunk_overlap, 50);
+    }
+
+    #[test]
+    fn test_index_config_defaults() {
+        let config = IndexConfig::default();
+        assert_eq!(config.index_type, "hnsw");
+        assert_eq!(config.hnsw_m, 16);
+        assert_eq!(config.hnsw_ef_construction, 200);
+        assert_eq!(config.hnsw_ef_search, 100);
+    }
+
+    #[test]
+    fn test_lexical_config_defaults() {
+        let config = LexicalConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.bm25_k1, 1.2);
+        assert_eq!(config.bm25_b, 0.75);
+    }
+
+    #[test]
+    fn test_hybrid_config_defaults() {
+        let config = HybridConfig::default();
+        assert_eq!(config.default_alpha, 0.7);
+    }
+
+    #[test]
+    fn test_reranker_config_defaults() {
+        let config = RerankerConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.model, "local:bge-reranker-base");
+        assert_eq!(config.batch_size, 16);
+    }
+
+    #[test]
+    fn test_a2a_config_defaults() {
+        let config = A2AConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.listen_addr, "127.0.0.1:0");
+        assert_eq!(config.discovery_addr, "224.0.0.1:9876");
+        assert_eq!(config.ttl_seconds, 300);
+        assert_eq!(config.max_peers, 10);
+    }
+
+    #[test]
+    fn test_watcher_config_defaults() {
+        let config = WatcherConfig::default();
+        assert!(config.enabled);
+        assert_eq!(config.debounce_ms, 500);
+        assert_eq!(config.ignored_patterns.len(), 4);
+        assert!(config.ignored_patterns.contains(&"**/target/**".to_string()));
+        assert!(config.ignored_patterns.contains(&"**/.git/**".to_string()));
+    }
+
+    #[test]
+    fn test_config_load_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config::load(dir.path()).unwrap();
+        // Should return defaults when file doesn't exist
+        assert_eq!(config.embedding.dimensions, 384);
+    }
+
+    #[test]
+    fn test_config_save_creates_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path();
+        
+        let config = Config::default();
+        config.save(workspace).unwrap();
+        
+        let config_file = workspace.join(".ladon").join("file_discovery.toml");
+        assert!(config_file.exists());
+        
+        let content = fs::read_to_string(&config_file).unwrap();
+        assert!(content.contains("embedding"));
+        assert!(content.contains("index"));
+    }
+
+    #[test]
+    fn test_config_path_resolution() {
+        let mut config = Config::default();
+        let workspace = tempfile::tempdir().unwrap();
+        let workspace_path = workspace.path();
+        
+        // Path should be relative initially
+        assert!(config.index.path.is_relative());
+        
+        config.resolve_paths(workspace_path);
+        
+        // Path should now be absolute
+        assert!(config.index.path.is_absolute());
+        assert!(config.index.path.starts_with(workspace_path));
+    }
 }

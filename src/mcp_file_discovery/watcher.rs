@@ -133,4 +133,67 @@ mod tests {
         assert!(FileWatcher::match_glob("target/*", "target/debug"));
         assert!(!FileWatcher::match_glob("target/*", "src/target/debug"));
     }
+
+    #[test]
+    fn test_glob_match_various_patterns() {
+        // Test various glob patterns
+        assert!(FileWatcher::match_glob("*.rs", "main.rs"));
+        assert!(FileWatcher::match_glob("*.rs", "src/main.rs"));
+        assert!(!FileWatcher::match_glob("*.rs", "main.py"));
+        
+        assert!(FileWatcher::match_glob("src/*", "src/main.rs"));
+        assert!(!FileWatcher::match_glob("src/*", "tests/main.rs"));
+        
+        assert!(FileWatcher::match_glob("**/*.log", "debug.log"));
+        assert!(FileWatcher::match_glob("**/*.log", "src/debug.log"));
+        assert!(!FileWatcher::match_glob("**/*.log", "debug.txt"));
+        
+        assert!(FileWatcher::match_glob("target/**", "target/debug/main"));
+        assert!(FileWatcher::match_glob("target/**", "target/release/main"));
+        assert!(!FileWatcher::match_glob("target/**", "src/target/debug"));
+    }
+
+    #[test]
+    fn test_should_ignore() {
+        let patterns = vec![
+            "*.log".to_string(),
+            "target/**".to_string(),
+            ".git/**".to_string(),
+        ];
+
+        // Test ignored files
+        assert!(FileWatcher::should_ignore(std::path::Path::new("debug.log"), &patterns));
+        assert!(FileWatcher::should_ignore(std::path::Path::new("target/debug/main"), &patterns));
+        assert!(FileWatcher::should_ignore(std::path::Path::new(".git/config"), &patterns));
+        
+        // Test non-ignored files
+        assert!(!FileWatcher::should_ignore(std::path::Path::new("src/main.rs"), &patterns));
+        assert!(!FileWatcher::should_ignore(std::path::Path::new("Cargo.toml"), &patterns));
+    }
+
+    #[tokio::test]
+    async fn test_file_watcher_creation() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = Arc::new(crate::mcp_file_discovery::config::WatcherConfig {
+            enabled: false,
+            ignored_patterns: vec![],
+            debounce_ms: 500,
+        });
+        let indexer = Arc::new(crate::mcp_file_discovery::index::Indexer::new(
+            &Arc::new(crate::mcp_file_discovery::config::Config {
+                index: crate::mcp_file_discovery::config::IndexConfig {
+                    path: temp_dir.path().join(".ladon").join("index").to_string_lossy().to_string(),
+                    ..Default::default()
+                },
+                watcher: crate::mcp_file_discovery::config::WatcherConfig {
+                    enabled: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        ).await.unwrap());
+
+        let watcher = FileWatcher::new(&config, indexer).await;
+        assert!(watcher.is_ok());
+    }
 }

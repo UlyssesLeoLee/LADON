@@ -1,0 +1,105 @@
+{
+  "version": "1.0",
+  "description": "Golden search results for regression testing",
+  "created_at": "2026-12-08T00:00:00Z",
+  "test_cases": [
+    {
+      "name": "rust_main_function",
+      "query": "main",
+      "mode": "hybrid",
+      "top_k": 5,
+      "expected_results": [
+        {
+          "path": "src/main.rs",
+          "min_score": 0.8,
+          "contains_text": "fn main"
+        },
+        {
+          "path": "src/lib.rs",
+          "min_score": 0.0,
+          "contains_text": ""
+        }
+      ],
+      "filters": {}
+    },
+    {
+      "name": "rust_add_function",
+      "query": "add",
+      "mode": "lexical",
+      "top_k": 5,
+      "expected_results": [
+        {
+          "path": "src/lib.rs",
+          "min_score": 0.5,
+          "contains_text": "pub fn add"
+        }
+      ],
+      "filters": {}
+    },
+    {
+      "name": "python_main_function",
+      "query": "main",
+      "mode": "hybrid",
+      "top_k": 5,
+      "expected_results": [
+        {
+          "path": "src/main.py",
+          "min_score": 0.8,
+          "contains_text": "def main"
+        }
+      ],
+      "filters": {}
+    },
+    {
+      "name": "javascript_main_function",
+      "query": "main",
+      "mode": "semantic",
+      "top_k": 5,
+      "expected_results": [
+        {
+          "path": "src/main.js",
+          "min_score": 0.7,
+          "contains_text": "function main"
+        }
+      ],
+      "filters": {}
+    },
+    {
+      "name": "rust_with_path_filter",
+      "query": "fn",
+      "mode": "hybrid",
+      "top_k": 10,
+      "expected_results": [
+        {
+          "path": "src/main.rs",
+          "min_score": 0.3,
+          "contains_text": "fn"
+        },
+        {
+          "path": "src/lib.rs",
+          "min_score": 0.3,
+          "contains_text": "fn"
+        }
+      ],
+      "filters": {
+        "path_prefix": "src/"
+      }
+    },
+    {
+      "name": "rust_with_file_type_filter",
+      "query": "pub fn",
+      "mode": "lexical",
+      "top_k": 10,
+      "expected_results": [
+        {
+          "path": "src/lib.rs",
+          "min_score": 0.5,
+          "contains_text": "pub fn"
+        }
+      ],
+      "filters": {
+        "file_types": ["rs"]
+      }
+    }
+  ]
+}

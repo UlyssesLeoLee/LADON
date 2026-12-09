@@ -423,4 +423,173 @@ mod tests {
             _ => panic!("Wrong message type"),
         }
     }
+
+    #[test]
+    fn test_all_message_types_serialization() {
+        // Test Query
+        let query = A2AMessage::Query {
+            query_id: "q1".to_string(),
+            query: "test".to_string(),
+            capabilities: vec!["search".to_string()],
+            sender_id: "agent1".to_string(),
+            sender_name: "Agent 1".to_string(),
+            sender_endpoint: "127.0.0.1:1234".to_string(),
+            ttl: 3,
+        };
+        let encoded = query.encode().unwrap();
+        let decoded = A2AMessage::decode(&encoded).unwrap();
+        match decoded {
+            A2AMessage::Query { query_id, .. } => assert_eq!(query_id, "q1"),
+            _ => panic!(),
+        }
+
+        // Test Response
+        let response = A2AMessage::Response {
+            query_id: "q1".to_string(),
+            responder_id: "agent2".to_string(),
+            responder_name: "Agent 2".to_string(),
+            results: vec![],
+            latency_ms: 10,
+        };
+        let encoded = response.encode().unwrap();
+        let decoded = A2AMessage::decode(&encoded).unwrap();
+        match decoded {
+            A2AMessage::Response { query_id, .. } => assert_eq!(query_id, "q1"),
+            _ => panic!(),
+        }
+
+        // Test Advertise
+        let advertise = A2AMessage::Advertise {
+            agent_id: "agent1".to_string(),
+            agent_name: "Agent 1".to_string(),
+            capabilities: vec!["search".to_string()],
+            endpoint: "127.0.0.1:1234".to_string(),
+            ttl: 300,
+        };
+        let encoded = advertise.encode().unwrap();
+        let decoded = A2AMessage::decode(&encoded).unwrap();
+        match decoded {
+            A2AMessage::Advertise { agent_id, .. } => assert_eq!(agent_id, "agent1"),
+            _ => panic!(),
+        }
+
+        // Test Heartbeat
+        let heartbeat = A2AMessage::Heartbeat {
+            agent_id: "agent1".to_string(),
+        };
+        let encoded = heartbeat.encode().unwrap();
+        let decoded = A2AMessage::decode(&encoded).unwrap();
+        match decoded {
+            A2AMessage::Heartbeat { agent_id } => assert_eq!(agent_id, "agent1"),
+            _ => panic!(),
+        }
+    }
+
+    #[test]
+    fn test_peer_serialization() {
+        let peer = Peer {
+            agent_id: "agent1".to_string(),
+            agent_name: "Agent 1".to_string(),
+            capabilities: vec!["search".to_string(), "index".to_string()],
+            endpoint: "127.0.0.1:1234".to_string(),
+            last_seen: 1234567890,
+            expires_at: 1234567890 + 300,
+        };
+
+        let json = serde_json::to_string(&peer).unwrap();
+        let parsed: Peer = serde_json::from_str(&json).unwrap();
+        
+        assert_eq!(parsed.agent_id, "agent1");
+        assert_eq!(parsed.capabilities.len(), 2);
+        assert_eq!(parsed.endpoint, "127.0.0.1:1234");
+    }
+
+    #[test]
+    fn test_a2a_query_result_serialization() {
+        let result = A2AQueryResult {
+            responses: vec![
+                A2AResponse {
+                    agent_id: "agent1".to_string(),
+                    agent_name: "Agent 1".to_string(),
+                    results: vec![],
+                    latency_ms: 10,
+                }
+            ],
+            merged_results: vec![],
+        };
+
+        let json = serde_json::to_string(&result).unwrap();
+        let parsed: A2AQueryResult = serde_json::from_str(&json).unwrap();
+        
+        assert_eq!(parsed.responses.len(), 1);
+        assert_eq!(parsed.responses[0].agent_id, "agent1");
+    }
+
+    #[tokio::test]
+    async fn test_a2a_gateway_creation() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let config = Arc::new(crate::mcp_file_discovery::config::Config {
+            a2a: crate::mcp_file_discovery::config::A2AConfig {
+                listen_addr: "127.0.0.1:0".to_string(),
+                discovery_addr: "239.255.0.1:9999".to_string(),
+                ttl_seconds: 30,
+                max_peers: 10,
+            },
+            index: crate::mcp_file_discovery::config::IndexConfig {
+                path: temp_dir.path().join(".ladon").join("index").to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            watcher: crate::mcp_file_discovery::config::WatcherConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let search_engine = Arc::new(SearchEngine::new(&config).await.unwrap());
+        
+        let gateway = A2AGateway::new(&config.a2a, search_engine).await;
+        assert!(gateway.is_ok());
+        
+        let gateway = gateway.unwrap();
+        assert!(!gateway.local_agent_id.is_empty());
+        assert!(gateway.local_agent_name.starts_with("ladon-"));
+        assert_eq!(gateway.local_capabilities, vec!["file_discovery", "semantic_search"]);
+    }
+
+    #[tokio::test]
+    async fn test_peer_expiration() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        
+        let peers: Arc<RwLock<HashMap<String, Peer>>> = Arc::new(RwLock::new(HashMap::new()));
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        
+        // Add expired peer
+        let expired_peer = Peer {
+            agent_id: "expired".to_string(),
+            agent_name: "Expired".to_string(),
+            capabilities: vec![],
+            endpoint: "127.0.0.1:1111".to_string(),
+            last_seen: now - 1000,
+            expires_at: now - 100,
+        };
+        peers.write().await.insert("expired".to_string(), expired_peer);
+        
+        // Add valid peer
+        let valid_peer = Peer {
+            agent_id: "valid".to_string(),
+            agent_name: "Valid".to_string(),
+            capabilities: vec![],
+            endpoint: "127.0.0.1:2222".to_string(),
+            last_seen: now,
+            expires_at: now + 300,
+        };
+        peers.write().await.insert("valid".to_string(), valid_peer);
+        
+        // Cleanup expired
+        let mut peers_guard = peers.write().await;
+        peers_guard.retain(|_, peer| peer.expires_at > now);
+        
+        assert!(peers_guard.contains_key("valid"));
+        assert!(!peers_guard.contains_key("expired"));
+    }
 }
