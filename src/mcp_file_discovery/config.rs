@@ -12,6 +12,7 @@ pub struct FileDiscoveryConfig {
     pub search: SearchConfig,
     pub watcher: WatcherConfig,
     pub a2a: A2AConfig,
+    pub reranker: RerankerConfig,
 }
 
 impl Default for FileDiscoveryConfig {
@@ -26,6 +27,7 @@ impl Default for FileDiscoveryConfig {
             search: SearchConfig::default(),
             watcher: WatcherConfig::default(),
             a2a: A2AConfig::default(),
+            reranker: RerankerConfig::default(),
         }
     }
 }
@@ -221,6 +223,7 @@ pub struct RerankerConfig {
     pub model_name: String,
     pub local_model_path: Option<PathBuf>,
     pub remote_api_base: Option<String>,
+    pub remote_api_key: Option<String>,
     pub max_seq_len: usize,
     pub batch_size: usize,
 }
@@ -232,6 +235,7 @@ impl Default for RerankerConfig {
             model_name: "bge-reranker-base".to_string(),
             local_model_path: None,
             remote_api_base: None,
+            remote_api_key: None,
             max_seq_len: 512,
             batch_size: 16,
         }

@@ -107,9 +107,11 @@ impl HybridRanker {
             Vec::new()
         };
 
+        let mode_clone = mode.clone();
         let combined = self.combine_results(semantic_results, lexical_results, alpha, mode, &filters)?;
         
-        let mut results = self.apply_filters(combined, &filters)?;
+        let filtered_results = self.apply_filters(combined, &filters)?;
+        let mut results = filtered_results;
         
         if rerank && self.config.enable_rerank_by_default {
             results = self.rerank_results(query, results, top_k).await?;
@@ -118,10 +120,10 @@ impl HybridRanker {
         results.truncate(top_k);
 
         Ok(SearchResponse {
-            results,
+            results: results.clone(),
             total_hits: results.len(),
             query: query.to_string(),
-            mode,
+            mode: mode_clone,
             alpha,
             took_ms: start.elapsed().as_millis() as u64,
         })

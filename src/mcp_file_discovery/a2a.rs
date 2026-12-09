@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -17,7 +17,7 @@ pub struct A2APeer {
     pub id: String,
     pub address: SocketAddr,
     pub capabilities: Vec<String>,
-    pub last_seen: Instant,
+    pub last_seen: u64, // Unix timestamp
     pub ttl: Duration,
 }
 
@@ -123,11 +123,15 @@ impl A2AGateway {
                                 A2AMessage::Advertise(adv) => {
                                     if adv.peer_id != local_peer_id {
                                         let mut peers_lock = peers.lock().unwrap();
+                                        let now = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .unwrap()
+                                            .as_secs();
                                         peers_lock.insert(adv.peer_id.clone(), A2APeer {
                                             id: adv.peer_id,
                                             address: adv.address,
                                             capabilities: adv.capabilities,
-                                            last_seen: Instant::now(),
+                                            last_seen: now,
                                             ttl: Duration::from_secs(adv.ttl_seconds),
                                         });
                                     }
@@ -135,7 +139,11 @@ impl A2AGateway {
                                 A2AMessage::Heartbeat(hb) => {
                                     let mut peers_lock = peers.lock().unwrap();
                                     if let Some(peer) = peers_lock.get_mut(&hb.peer_id) {
-                                        peer.last_seen = Instant::now();
+                                        let now = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .unwrap()
+                                            .as_secs();
+                                        peer.last_seen = now;
                                     }
                                 }
                                 _ => {}
@@ -224,8 +232,8 @@ impl A2AGateway {
                 
                 let heartbeat = A2AHeartbeat {
                     peer_id: local_peer_id.clone(),
-                    timestamp: std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
+                    timestamp: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
                         .unwrap()
                         .as_secs(),
                 };
@@ -234,8 +242,11 @@ impl A2AGateway {
                 let _ = udp_socket.send_to(&data, multicast_addr);
 
                 let mut peers_lock = peers.lock().unwrap();
-                let now = Instant::now();
-                peers_lock.retain(|_, peer| now.duration_since(peer.last_seen) < peer.ttl);
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs();
+                peers_lock.retain(|_, peer| now.saturating_sub(peer.last_seen) < peer.ttl.as_secs());
             }
         });
 
@@ -286,9 +297,9 @@ impl A2AGateway {
 
         let mut responses = Vec::new();
         let timeout = Duration::from_millis(self.config.query_timeout_ms);
-        let start = Instant::now();
+        let start = SystemTime::now();
 
-        while start.elapsed() < timeout {
+        while start.elapsed().unwrap_or(Duration::MAX) < timeout {
             tokio::select! {
                 Some(response) = rx.recv() => {
                     responses.push(response);

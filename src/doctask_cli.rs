@@ -36,6 +36,7 @@ use std::{
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
+    sync::Mutex,
     time::Duration,
 };
 
@@ -866,7 +867,8 @@ pub fn is_human_only_cmd(cmd: &DocCmd) -> bool {
         | DocCmd::Anchors { .. }
         | DocCmd::Schedule
         | DocCmd::Verify { .. }
-        | DocCmd::Export(_) => false,
+        | DocCmd::Export(_)
+        | DocCmd::FileDiscovery(_) => false,
     }
 }
 
@@ -954,6 +956,10 @@ impl Reply {
     fn next(mut self, text: impl Into<String>) -> Reply {
         self.next = Some(text.into());
         self
+    }
+
+    fn json(data: Value) -> Reply {
+        Reply::new(vec![serde_json::to_string_pretty(&data).unwrap_or_default()], data)
     }
 }
 
@@ -3813,7 +3819,7 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
         ..Default::default()
     };
     
-    let engine = Arc::new(FileDiscoveryEngine::new(config)?);
+    let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config)?));
     let tools = FileDiscoveryTools::new(engine.clone());
     
     match sub {
@@ -3861,13 +3867,13 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
             }
         }
         FileDiscoveryCmd::Similar { file_id, content, mode, alpha, top_k, path_prefix, file_types, json } => {
-            let mode = match mode.as_str() {
+            let mode_val = match mode.as_str() {
                 "semantic" => crate::mcp_file_discovery::search::SearchMode::Semantic,
                 "lexical" => crate::mcp_file_discovery::search::SearchMode::Lexical,
                 _ => crate::mcp_file_discovery::search::SearchMode::Hybrid,
             };
             
-            let filters = if path_prefix.is_some() || !file_types.is_empty() {
+            let filters_val = if path_prefix.is_some() || !file_types.is_empty() {
                 Some(crate::mcp_file_discovery::search::SearchFilters {
                     path_prefix: path_prefix.clone(),
                     file_types: if file_types.is_empty() { None } else { Some(file_types.clone()) },
@@ -3881,18 +3887,18 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
                 file_id: file_id.clone(),
                 content: content.clone(),
                 top_k: *top_k,
-                mode,
-                alpha: *alpha,
-                filters,
+                mode: mode_val.clone(),
+                alpha: Some(*alpha),
+                filters: filters_val.clone(),
             };
             
             let response = tools.handle_similar(serde_json::json!({
                 "file_id": file_id,
                 "content": content,
-                "mode": mode,
+                "mode": mode_val,
                 "alpha": alpha,
                 "top_k": top_k,
-                "filters": filters,
+                "filters": filters_val,
             })).await?;
             
             if *json {
@@ -3935,10 +3941,10 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
             let paths_buf: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
             
             let response = if mode_str == "full" {
-                let mut engine_ref = engine.as_ref().clone();
+                let mut engine_ref = engine.lock().unwrap();
                 engine_ref.reindex_full().await?
             } else {
-                let mut engine_ref = engine.as_ref().clone();
+                let mut engine_ref = engine.lock().unwrap();
                 engine_ref.reindex_incremental(paths_buf).await?
             };
             

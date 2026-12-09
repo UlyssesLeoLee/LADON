@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,11 +43,11 @@ pub enum HealthStatus {
 }
 
 pub struct FileDiscoveryTools {
-    engine: Arc<FileDiscoveryEngine>,
+    engine: Arc<Mutex<FileDiscoveryEngine>>,
 }
 
 impl FileDiscoveryTools {
-    pub fn new(engine: Arc<FileDiscoveryEngine>) -> Self {
+    pub fn new(engine: Arc<Mutex<FileDiscoveryEngine>>) -> Self {
         Self { engine }
     }
 
@@ -243,7 +243,8 @@ impl FileDiscoveryTools {
             None
         };
 
-        let response = self.engine.ranker.search(&query, mode, alpha, top_k, filters, rerank).await?;
+        let engine = self.engine.lock().unwrap();
+        let response = engine.ranker.search(&query, mode, alpha, top_k, filters, rerank).await?;
 
         Ok(json!({
             "results": response.results,
@@ -288,7 +289,8 @@ impl FileDiscoveryTools {
             filters,
         };
 
-        let response = self.engine.ranker.similar(request).await?;
+        let engine = self.engine.lock().unwrap();
+        let response = engine.ranker.similar(request).await?;
 
         Ok(json!({
             "results": response.results,
@@ -302,10 +304,11 @@ impl FileDiscoveryTools {
         let results: Vec<super::search::SearchResult> = serde_json::from_value(args["results"].clone())?;
         let top_k = args["top_k"].as_u64().unwrap_or(10) as usize;
 
-        if let Some(reranker) = &self.engine.reranker {
+        let engine = self.engine.lock().unwrap();
+        if let Some(reranker) = &engine.reranker {
             let mut results = results;
             super::reranker::rerank_search_results(reranker.as_ref(), &query, &mut results, top_k).await?;
-            
+
             Ok(json!({
                 "results": results,
                 "reranked": true
@@ -330,13 +333,12 @@ impl FileDiscoveryTools {
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(PathBuf::from)).collect())
             .unwrap_or_default();
 
+        let mut engine = self.engine.lock().unwrap();
         let result = match mode {
             ReindexMode::Full => {
-                let mut engine = self.engine.clone();
                 engine.reindex_full().await?
             }
             ReindexMode::Incremental => {
-                let mut engine = self.engine.clone();
                 engine.reindex_incremental(paths).await?
             }
         };
@@ -351,7 +353,8 @@ impl FileDiscoveryTools {
     }
 
     pub async fn handle_index_status(&self, _args: Value) -> Result<Value> {
-        let (vector_stats, lexical_stats) = self.engine.indexer.stats();
+        let engine = self.engine.lock().unwrap();
+        let (vector_stats, lexical_stats) = engine.indexer.lock().unwrap().stats();
 
         Ok(json!({
             "vector_index": {
@@ -393,10 +396,11 @@ impl FileDiscoveryTools {
             None
         };
 
-        if let Some(gateway) = &self.engine.a2a_gateway {
+        let engine = self.engine.lock().unwrap();
+        if let Some(gateway) = &engine.a2a_gateway {
             let responses = gateway.query_peers(&query, mode, alpha, top_k, filters, rerank).await?;
             let merged = super::a2a::ResponseMerger::merge(responses, top_k);
-            
+
             Ok(json!({
                 "results": merged,
                 "total_hits": merged.len(),
@@ -414,7 +418,8 @@ impl FileDiscoveryTools {
     }
 
     pub async fn handle_a2a_advertise(&self, _args: Value) -> Result<Value> {
-        if let Some(gateway) = &self.engine.a2a_gateway {
+        let engine = self.engine.lock().unwrap();
+        if let Some(gateway) = &engine.a2a_gateway {
             Ok(json!({
                 "peer_id": gateway.local_peer_id(),
                 "peers": gateway.peers().len()

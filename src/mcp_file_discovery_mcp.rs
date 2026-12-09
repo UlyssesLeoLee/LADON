@@ -10,7 +10,7 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
@@ -31,14 +31,14 @@ pub fn tool_descriptors() -> Vec<Value> {
 }
 
 struct FileDiscoveryToolHost {
-    engine: Arc<FileDiscoveryEngine>,
+    engine: Arc<Mutex<FileDiscoveryEngine>>,
     tools: FileDiscoveryTools,
     disclosed: std::collections::HashSet<String>,
 }
 
 impl FileDiscoveryToolHost {
     pub fn new(config: FileDiscoveryConfig) -> Result<Self> {
-        let engine = Arc::new(FileDiscoveryEngine::new(config)?);
+        let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config)?));
         let tools = FileDiscoveryTools::new(engine.clone());
         Ok(Self {
             engine,
@@ -49,7 +49,7 @@ impl FileDiscoveryToolHost {
 
     async fn invoke(&mut self, name: &str, arguments: Value) -> Value {
         let started = Instant::now();
-        
+
         let result = match name {
             "file_discovery_search" => self.tools.handle_search(arguments).await,
             "file_discovery_similar" => self.tools.handle_similar(arguments).await,

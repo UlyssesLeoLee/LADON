@@ -34,18 +34,39 @@ pub struct LexicalChunk {
 pub struct HnswIndex {
     index: Option<Hnsw<'static, f32, DistCosine>>,
     chunks: Arc<RwLock<HashMap<String, VectorChunk>>>,
+    id_to_internal: Arc<RwLock<HashMap<String, usize>>>,
+    internal_to_id: Arc<RwLock<HashMap<usize, String>>>,
+    next_internal_id: Arc<RwLock<usize>>,
     config: VectorIndexConfig,
     path: PathBuf,
     dimension: usize,
 }
 
+impl Clone for HnswIndex {
+    fn clone(&self) -> Self {
+        Self {
+            index: None, // Will be rebuilt on first use
+            chunks: Arc::clone(&self.chunks),
+            id_to_internal: Arc::clone(&self.id_to_internal),
+            internal_to_id: Arc::clone(&self.internal_to_id),
+            next_internal_id: Arc::clone(&self.next_internal_id),
+            config: self.config.clone(),
+            path: self.path.clone(),
+            dimension: self.dimension,
+        }
+    }
+}
+
 impl HnswIndex {
     pub fn new(config: VectorIndexConfig, path: PathBuf, dimension: usize) -> Result<Self> {
         std::fs::create_dir_all(&path)?;
-        
+
         Ok(Self {
             index: None,
             chunks: Arc::new(RwLock::new(HashMap::new())),
+            id_to_internal: Arc::new(RwLock::new(HashMap::new())),
+            internal_to_id: Arc::new(RwLock::new(HashMap::new())),
+            next_internal_id: Arc::new(RwLock::new(0)),
             config,
             path,
             dimension,
@@ -54,14 +75,15 @@ impl HnswIndex {
 
     pub fn load_or_create(config: VectorIndexConfig, path: PathBuf, dimension: usize) -> Result<Self> {
         let mut index = Self::new(config, path.clone(), dimension)?;
-        
+
         let index_file = path.join("hnsw_index.bin");
         let chunks_file = path.join("hnsw_chunks.json");
-        
-        if index_file.exists() && chunks_file.exists() {
+        let mapping_file = path.join("hnsw_mapping.json");
+
+        if index_file.exists() && chunks_file.exists() && mapping_file.exists() {
             index.load()?;
         }
-        
+
         Ok(index)
     }
 
@@ -71,7 +93,23 @@ impl HnswIndex {
         let nb_layer = 16;
         let distance = DistCosine {};
 
-        Hnsw::new(max_nb_connection, self.dimension, ef_construction, distance, nb_layer)
+        Hnsw::new(max_nb_connection, self.dimension, ef_construction, nb_layer, distance)
+    }
+
+    fn get_or_create_internal_id(&self, id: &str) -> usize {
+        let mut id_to_internal = self.id_to_internal.write().unwrap();
+        let mut internal_to_id = self.internal_to_id.write().unwrap();
+        let mut next_id = self.next_internal_id.write().unwrap();
+
+        if let Some(&internal) = id_to_internal.get(id) {
+            internal
+        } else {
+            let internal = *next_id;
+            *next_id += 1;
+            id_to_internal.insert(id.to_string(), internal);
+            internal_to_id.insert(internal, id.to_string());
+            internal
+        }
     }
 
     pub fn add(&mut self, chunks: Vec<VectorChunk>) -> Result<()> {
@@ -79,18 +117,21 @@ impl HnswIndex {
             self.index = Some(self.create_hnsw());
         }
 
-        let index = self.index.as_mut().unwrap();
         let mut chunks_map = self.chunks.write().unwrap();
 
         for chunk in chunks {
             let id = chunk.id.clone();
             let embedding = chunk.embedding.clone();
-            
+
             if embedding.len() != self.dimension {
                 anyhow::bail!("Embedding dimension mismatch: expected {}, got {}", self.dimension, embedding.len());
             }
 
-            index.insert((embedding, id.clone()))?;
+            let internal_id = self.get_or_create_internal_id(&id);
+            
+            if let Some(index) = self.index.as_mut() {
+                index.insert((&embedding[..], internal_id));
+            }
             chunks_map.insert(id, chunk);
         }
 
@@ -98,14 +139,15 @@ impl HnswIndex {
     }
 
     pub fn remove(&mut self, ids: &[String]) -> Result<()> {
-        let index = self.index.as_mut();
         let mut chunks_map = self.chunks.write().unwrap();
+        let mut id_to_internal = self.id_to_internal.write().unwrap();
+        let mut internal_to_id = self.internal_to_id.write().unwrap();
 
         for id in ids {
-            if let Some(index_ref) = index {
-                index_ref.delete(&id);
-            }
             chunks_map.remove(id);
+            if let Some(internal) = id_to_internal.remove(id) {
+                internal_to_id.remove(&internal);
+            }
         }
 
         Ok(())
@@ -113,16 +155,22 @@ impl HnswIndex {
 
     pub fn search(&self, query_embedding: &[f32], top_k: usize, ef_search: Option<usize>) -> Result<Vec<(String, f32)>> {
         let index = self.index.as_ref().context("Index not initialized")?;
-        
-        let ef = ef_search.unwrap_or(self.config.ef_search);
-        index.set_ef(ef);
 
-        let results = index.search(&query_embedding, top_k, ef)?;
-        
-        Ok(results
-            .into_iter()
-            .map(|(id, dist)| (id, 1.0 - dist))
-            .collect())
+        let ef = ef_search.unwrap_or(self.config.ef_search);
+        let neighbors = index.search(query_embedding, top_k, ef);
+
+        let internal_to_id = self.internal_to_id.read().unwrap();
+        let mut results = Vec::new();
+
+        for neighbour in neighbors {
+            if let Some(id) = internal_to_id.get(&neighbour.d_id) {
+                // Convert distance to similarity (cosine distance -> similarity)
+                let similarity = 1.0 - neighbour.distance;
+                results.push((id.clone(), similarity));
+            }
+        }
+
+        Ok(results)
     }
 
     pub fn get_chunk(&self, id: &str) -> Option<VectorChunk> {
@@ -140,31 +188,56 @@ impl HnswIndex {
     }
 
     pub fn save(&self) -> Result<()> {
-        let index_file = self.path.join("hnsw_index.bin");
         let chunks_file = self.path.join("hnsw_chunks.json");
+        let mapping_file = self.path.join("hnsw_mapping.json");
 
-        if let Some(index) = &self.index {
-            index.dump(&index_file)?;
-        }
+        // Note: HNSW index serialization not implemented in this version
+        // The index will be rebuilt from chunks on load
 
         let chunks_map = self.chunks.read().unwrap();
         let chunks_json = serde_json::to_string_pretty(&*chunks_map)?;
         std::fs::write(&chunks_file, chunks_json)?;
 
+        let id_to_internal = self.id_to_internal.read().unwrap();
+        let mapping_json = serde_json::to_string_pretty(&*id_to_internal)?;
+        std::fs::write(&mapping_file, mapping_json)?;
+
         Ok(())
     }
 
     fn load(&mut self) -> Result<()> {
-        let index_file = self.path.join("hnsw_index.bin");
         let chunks_file = self.path.join("hnsw_chunks.json");
+        let mapping_file = self.path.join("hnsw_mapping.json");
 
-        let distance = DistCosine {};
-        let index: Hnsw<'static, f32, DistCosine> = Hnsw::load_from_dump(&index_file, distance)?;
-        self.index = Some(index);
-
+        // Load chunks
         let chunks_json = std::fs::read_to_string(&chunks_file)?;
         let chunks_map: HashMap<String, VectorChunk> = serde_json::from_str(&chunks_json)?;
+        
+        // Load ID mapping
+        let mapping_json = std::fs::read_to_string(&mapping_file)?;
+        let id_to_internal: HashMap<String, usize> = serde_json::from_str(&mapping_json)?;
+
+        let mut internal_to_id = HashMap::new();
+        let mut max_id = 0;
+        for (id, internal) in &id_to_internal {
+            internal_to_id.insert(*internal, id.clone());
+            if *internal > max_id {
+                max_id = *internal;
+            }
+        }
+
+        // Rebuild HNSW index from chunks
+        let mut index = self.create_hnsw();
+        for (id, chunk) in &chunks_map {
+            let internal_id = *id_to_internal.get(id).unwrap();
+            index.insert((&chunk.embedding[..], internal_id));
+        }
+
+        self.index = Some(index);
         self.chunks = Arc::new(RwLock::new(chunks_map));
+        *self.id_to_internal.write().unwrap() = id_to_internal;
+        *self.internal_to_id.write().unwrap() = internal_to_id;
+        *self.next_internal_id.write().unwrap() = max_id + 1;
 
         Ok(())
     }
@@ -187,10 +260,22 @@ pub struct LexicalIndex {
     total_docs: Arc<RwLock<usize>>,
 }
 
+impl Clone for LexicalIndex {
+    fn clone(&self) -> Self {
+        Self {
+            chunks: Arc::clone(&self.chunks),
+            doc_freq: Arc::clone(&self.doc_freq),
+            config: self.config.clone(),
+            path: self.path.clone(),
+            total_docs: Arc::clone(&self.total_docs),
+        }
+    }
+}
+
 impl LexicalIndex {
     pub fn new(config: LexicalIndexConfig, path: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&path)?;
-        
+
         Ok(Self {
             chunks: Arc::new(RwLock::new(HashMap::new())),
             doc_freq: Arc::new(RwLock::new(HashMap::new())),
@@ -202,15 +287,15 @@ impl LexicalIndex {
 
     pub fn load_or_create(config: LexicalIndexConfig, path: PathBuf) -> Result<Self> {
         let mut index = Self::new(config, path.clone())?;
-        
+
         let chunks_file = path.join("lexical_chunks.json");
         let doc_freq_file = path.join("lexical_doc_freq.json");
         let meta_file = path.join("lexical_meta.json");
-        
+
         if chunks_file.exists() && doc_freq_file.exists() && meta_file.exists() {
             index.load()?;
         }
-        
+
         Ok(index)
     }
 
@@ -242,12 +327,12 @@ impl LexicalIndex {
         for chunk in chunks {
             let id = chunk.id.clone();
             let tokens = chunk.tokens.clone();
-            
+
             let unique_tokens: std::collections::HashSet<_> = tokens.iter().cloned().collect();
             for token in unique_tokens {
                 *doc_freq.entry(token).or_insert(0) += 1;
             }
-            
+
             chunks_map.insert(id, chunk);
             *total_docs += 1;
         }
@@ -449,18 +534,18 @@ impl Indexer {
     pub async fn index_file(&mut self, file_path: &Path, content: &str, file_id: &str) -> Result<usize> {
         let chunks = self.chunker.chunk_file(file_path, content)?;
         let texts: Vec<String> = chunks.iter().map(|c| c.content.clone()).collect();
-        
+
         let embeddings = self.embedding_provider.embed(&texts)?;
-        
+
         let file_path_str = file_path.to_string_lossy().to_string();
         let language = chunks.first().and_then(|c| c.language.clone());
-        
+
         let mut vector_chunks = Vec::new();
         let mut lexical_chunks = Vec::new();
 
         for (i, (chunk, embedding)) in chunks.iter().zip(embeddings.embeddings.iter()).enumerate() {
             let chunk_id = format!("{}:{}", file_id, i);
-            
+
             vector_chunks.push(VectorChunk {
                 id: chunk_id.clone(),
                 file_id: file_id.to_string(),

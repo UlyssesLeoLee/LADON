@@ -34,10 +34,11 @@ impl FileWatcher {
             .filter_map(|p| glob::Pattern::new(p).ok())
             .collect();
 
+        let tx_clone = tx.clone();
         let watcher = RecommendedWatcher::new(
             move |res: Result<Event, notify::Error>| {
                 if let Ok(event) = res {
-                    let _ = tx.send(FileEvent::from_notify_event(event));
+                    let _ = tx_clone.send(FileEvent::from_notify_event(event));
                 }
             },
             NotifyConfig::default().with_poll_interval(Duration::from_millis(100)),
@@ -95,8 +96,6 @@ impl FileWatcher {
         let ignored_patterns = self.ignored_patterns.clone();
         let watch_hidden = self.config.watch_hidden;
 
-        let _watcher_clone = self.watcher.clone();
-        
         tokio::spawn(async move {
             let mut buffer = Vec::new();
             let mut last_flush = tokio::time::Instant::now();
