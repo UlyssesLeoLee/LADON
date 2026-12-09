@@ -10,9 +10,10 @@ use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
+use tokio::sync::Mutex;
 
 pub const TOOL_COUNT: usize = 7;
 
@@ -37,8 +38,8 @@ struct FileDiscoveryToolHost {
 }
 
 impl FileDiscoveryToolHost {
-    pub fn new(config: FileDiscoveryConfig) -> Result<Self> {
-        let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config)?));
+    pub async fn new(config: FileDiscoveryConfig) -> Result<Self> {
+        let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config).await?));
         let tools = FileDiscoveryTools::new(engine.clone());
         Ok(Self {
             engine,
@@ -135,7 +136,7 @@ impl Future for CatchPanic<'_> {
 }
 
 pub async fn serve(config: FileDiscoveryConfig) -> Result<i32> {
-    let host = FileDiscoveryToolHost::new(config)?;
+    let host = FileDiscoveryToolHost::new(config).await?;
     let mut server = Server::new(
         ServerInfo {
             name: "ladon-file-discovery",

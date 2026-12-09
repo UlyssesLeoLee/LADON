@@ -6,7 +6,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -243,7 +244,7 @@ impl FileDiscoveryTools {
             None
         };
 
-        let engine = self.engine.lock().unwrap();
+        let engine = self.engine.lock().await;
         let response = engine.ranker.search(&query, mode, alpha, top_k, filters, rerank).await?;
 
         Ok(json!({
@@ -289,7 +290,7 @@ impl FileDiscoveryTools {
             filters,
         };
 
-        let engine = self.engine.lock().unwrap();
+        let engine = self.engine.lock().await;
         let response = engine.ranker.similar(request).await?;
 
         Ok(json!({
@@ -304,7 +305,7 @@ impl FileDiscoveryTools {
         let results: Vec<super::search::SearchResult> = serde_json::from_value(args["results"].clone())?;
         let top_k = args["top_k"].as_u64().unwrap_or(10) as usize;
 
-        let engine = self.engine.lock().unwrap();
+        let engine = self.engine.lock().await;
         if let Some(reranker) = &engine.reranker {
             let mut results = results;
             super::reranker::rerank_search_results(reranker.as_ref(), &query, &mut results, top_k).await?;
@@ -333,7 +334,7 @@ impl FileDiscoveryTools {
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(PathBuf::from)).collect())
             .unwrap_or_default();
 
-        let mut engine = self.engine.lock().unwrap();
+        let mut engine = self.engine.lock().await;
         let result = match mode {
             ReindexMode::Full => {
                 engine.reindex_full().await?
@@ -353,8 +354,8 @@ impl FileDiscoveryTools {
     }
 
     pub async fn handle_index_status(&self, _args: Value) -> Result<Value> {
-        let engine = self.engine.lock().unwrap();
-        let (vector_stats, lexical_stats) = engine.indexer.lock().unwrap().stats();
+        let engine = self.engine.lock().await;
+        let (vector_stats, lexical_stats) = engine.indexer.lock().await.stats();
 
         Ok(json!({
             "vector_index": {
@@ -396,7 +397,7 @@ impl FileDiscoveryTools {
             None
         };
 
-        let engine = self.engine.lock().unwrap();
+        let engine = self.engine.lock().await;
         if let Some(gateway) = &engine.a2a_gateway {
             let responses = gateway.query_peers(&query, mode, alpha, top_k, filters, rerank).await?;
             let merged = super::a2a::ResponseMerger::merge(responses, top_k);
@@ -418,7 +419,7 @@ impl FileDiscoveryTools {
     }
 
     pub async fn handle_a2a_advertise(&self, _args: Value) -> Result<Value> {
-        let engine = self.engine.lock().unwrap();
+        let engine = self.engine.lock().await;
         if let Some(gateway) = &engine.a2a_gateway {
             Ok(json!({
                 "peer_id": gateway.local_peer_id(),

@@ -20,7 +20,8 @@ pub use self::tools::{ReindexResult, ReindexMode};
 use crate::mcp_file_discovery::reranker::Reranker;
 use anyhow::Result;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use tokio::sync::Mutex;
 
 pub struct FileDiscoveryEngine {
     pub config: FileDiscoveryConfig,
@@ -32,7 +33,7 @@ pub struct FileDiscoveryEngine {
 }
 
 impl FileDiscoveryEngine {
-    pub fn new(config: FileDiscoveryConfig) -> Result<Self> {
+    pub async fn new(config: FileDiscoveryConfig) -> Result<Self> {
         let embedding_provider = create_embedding_provider(&config.embedding)?;
         let reranker = create_reranker(&config.reranker)?;
 
@@ -45,8 +46,8 @@ impl FileDiscoveryEngine {
         )?));
 
         // Share the vector and lexical indexes from the indexer
-        let vector_index = Arc::new((*indexer.lock().unwrap()).vector_index.clone());
-        let lexical_index = Arc::new((*indexer.lock().unwrap()).lexical_index.clone());
+        let vector_index = Arc::new((*indexer.blocking_lock()).vector_index.clone());
+        let lexical_index = Arc::new((*indexer.blocking_lock()).lexical_index.clone());
 
         let ranker = Arc::new(HybridRanker::new(
             vector_index,
@@ -79,21 +80,21 @@ impl FileDiscoveryEngine {
                         if !watcher.should_ignore(&path) {
                             if let Ok(content) = tokio::fs::read_to_string(&path).await {
                                 let file_id = path.to_string_lossy().to_string();
-                                let _ = indexer.lock().unwrap().index_file(&path, &content, &file_id).await;
+                                let _ = indexer.lock().await.index_file(&path, &content, &file_id).await;
                             }
                         }
                     }
                     crate::mcp_file_discovery::watcher::FileEvent::Deleted(path) => {
                         let file_id = path.to_string_lossy().to_string();
-                        let _ = indexer.lock().unwrap().remove_file(&file_id).await;
+                        let _ = indexer.lock().await.remove_file(&file_id).await;
                     }
                     crate::mcp_file_discovery::watcher::FileEvent::Renamed(from, to) => {
                         let from_id = from.to_string_lossy().to_string();
-                        let _ = indexer.lock().unwrap().remove_file(&from_id).await;
+                        let _ = indexer.lock().await.remove_file(&from_id).await;
                         if !watcher.should_ignore(&to) {
                             if let Ok(content) = tokio::fs::read_to_string(&to).await {
                                 let to_id = to.to_string_lossy().to_string();
-                                let _ = indexer.lock().unwrap().index_file(&to, &content, &to_id).await;
+                                let _ = indexer.lock().await.index_file(&to, &content, &to_id).await;
                             }
                         }
                     }
@@ -101,7 +102,8 @@ impl FileDiscoveryEngine {
             }
         });
 
-        self.watcher = Some(watcher);
+        // Watcher is moved into the closure above, which keeps it alive
+        // No need to store it in self
         Ok(())
     }
 
@@ -112,8 +114,8 @@ impl FileDiscoveryEngine {
         Ok(())
     }
 
-    pub fn save(&self) -> Result<()> {
-        self.indexer.lock().unwrap().save()
+    pub async fn save(&self) -> Result<()> {
+        self.indexer.lock().await.save()
     }
 
     pub async fn reindex_full(&mut self) -> Result<ReindexResult> {
@@ -128,7 +130,7 @@ impl FileDiscoveryEngine {
             match tokio::fs::read_to_string(&file).await {
                 Ok(content) => {
                     let file_id = file.to_string_lossy().to_string();
-                    match self.indexer.lock().unwrap().index_file(&file, &content, &file_id).await {
+                    match self.indexer.lock().await.index_file(&file, &content, &file_id).await {
                         Ok(chunks) => {
                             updated_files += 1;
                             total_chunks += chunks;
@@ -140,7 +142,7 @@ impl FileDiscoveryEngine {
             }
         }
 
-        self.save()?;
+        self.save().await?;
 
         Ok(ReindexResult {
             updated_files,
@@ -162,7 +164,7 @@ impl FileDiscoveryEngine {
             match tokio::fs::read_to_string(&file).await {
                 Ok(content) => {
                     let file_id = file.to_string_lossy().to_string();
-                    match self.indexer.lock().unwrap().index_file(&file, &content, &file_id).await {
+                    match self.indexer.lock().await.index_file(&file, &content, &file_id).await {
                         Ok(chunks) => {
                             updated_files += 1;
                             total_chunks += chunks;
@@ -174,7 +176,7 @@ impl FileDiscoveryEngine {
             }
         }
 
-        self.save()?;
+        self.save().await?;
 
         Ok(ReindexResult {
             updated_files,

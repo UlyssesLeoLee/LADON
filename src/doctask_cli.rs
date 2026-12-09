@@ -3813,13 +3813,14 @@ fn normalise(path: &Path) -> PathBuf {
 async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Reply> {
     use crate::mcp_file_discovery::{config::FileDiscoveryConfig, FileDiscoveryEngine, tools::FileDiscoveryTools};
     use std::sync::Arc;
-    
+    use tokio::sync::Mutex;
+
     let config = FileDiscoveryConfig {
         workspace_root: cx.engine.root.clone(),
         ..Default::default()
     };
-    
-    let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config)?));
+
+    let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config).await?));
     let tools = FileDiscoveryTools::new(engine.clone());
     
     match sub {
@@ -3939,12 +3940,12 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
         FileDiscoveryCmd::Reindex { mode, paths, json } => {
             let mode_str = mode.clone();
             let paths_buf: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
-            
+
             let response = if mode_str == "full" {
-                let mut engine_ref = engine.lock().unwrap();
+                let mut engine_ref = engine.lock().await;
                 engine_ref.reindex_full().await?
             } else {
-                let mut engine_ref = engine.lock().unwrap();
+                let mut engine_ref = engine.lock().await;
                 engine_ref.reindex_incremental(paths_buf).await?
             };
             

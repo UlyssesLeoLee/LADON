@@ -70,7 +70,7 @@ pub struct A2AGateway {
     local_peer_id: String,
     peers: Arc<Mutex<HashMap<String, A2APeer>>>,
     udp_socket: Option<UdpSocket>,
-    tcp_listener: Option<TcpListener>,
+    tcp_listener: Option<Arc<TcpListener>>,
     query_handler: Option<Arc<HybridRanker>>,
     pending_queries: Arc<Mutex<HashMap<String, mpsc::Sender<A2AResponse>>>>,
 }
@@ -186,21 +186,23 @@ impl A2AGateway {
 
     async fn start_tcp_server(&mut self) -> Result<()> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), self.config.tcp_port);
-        let listener = TcpListener::bind(addr).await?;
+        let listener = Arc::new(TcpListener::bind(addr).await?);
         let local_addr = listener.local_addr()?;
-        
+
         log::info!("A2A TCP server listening on {}", local_addr);
+
+        self.tcp_listener = Some(listener.clone());
 
         let query_handler = self.query_handler.clone();
         let pending_queries = self.pending_queries.clone();
-        
+
         tokio::spawn(async move {
             loop {
                 match listener.accept().await {
                     Ok((stream, addr)) => {
                         let query_handler = query_handler.clone();
                         let pending_queries = pending_queries.clone();
-                        
+
                         tokio::spawn(async move {
                             if let Err(e) = handle_tcp_connection(stream, addr, query_handler, pending_queries).await {
                                 log::warn!("TCP connection error: {}", e);
@@ -214,7 +216,6 @@ impl A2AGateway {
             }
         });
 
-        self.tcp_listener = Some(listener);
         Ok(())
     }
 
@@ -379,8 +380,11 @@ async fn handle_tcp_connection(
             }
         }
         A2AMessage::Response(response) => {
-            let mut pending = pending_queries.lock().unwrap();
-            if let Some(tx) = pending.get(&response.query_id) {
+            let tx = {
+                let mut pending = pending_queries.lock().unwrap();
+                pending.get(&response.query_id).cloned()
+            };
+            if let Some(tx) = tx {
                 let _ = tx.send(response).await;
             }
         }
