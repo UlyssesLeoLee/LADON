@@ -77,6 +77,7 @@ pub struct MoveLine {
 }
 
 /// The reconciliation of one anchor, computed without writes.
+#[derive(Clone)]
 struct Assessment {
     target_id: String,
     state: String,
@@ -1167,6 +1168,8 @@ fn anchor_broken() -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doctask_model::{AnchorState, LineageState};
+    use crate::doctask_store::LineageRow;
 
     fn hashes(items: &[&str]) -> Vec<String> {
         items.iter().map(|item| item.to_string()).collect()
@@ -1210,5 +1213,248 @@ mod tests {
             .collect();
         assert_eq!(walk(&chain, "f0").len(), MAX_LINEAGE_HOPS + 1);
         assert_eq!(walk(&chain, "unknown"), vec!["unknown".to_string()]);
+    }
+
+    /// `confirmed_edges` filters to Confirmed state only.
+    #[test]
+    fn tc975_confirmed_edges_filters_state() {
+        let lineage = vec![
+            LineageRow {
+                id: "l1".into(),
+                old_file_id: "a".into(),
+                new_file_id: "b".into(),
+                evidence: "test".into(),
+                score_permille: 1000,
+                state: LineageState::Proposed.as_str().into(),
+                decided_by: "test".into(),
+                decided_at: None,
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+            LineageRow {
+                id: "l2".into(),
+                old_file_id: "b".into(),
+                new_file_id: "c".into(),
+                evidence: "test".into(),
+                score_permille: 1000,
+                state: LineageState::Confirmed.as_str().into(),
+                decided_by: "test".into(),
+                decided_at: None,
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+            LineageRow {
+                id: "l3".into(),
+                old_file_id: "c".into(),
+                new_file_id: "d".into(),
+                evidence: "test".into(),
+                score_permille: 1000,
+                state: LineageState::Rejected.as_str().into(),
+                decided_by: "test".into(),
+                decided_at: None,
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+        ];
+        let edges = confirmed_edges(&lineage);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0], ("b".to_string(), "c".to_string()));
+    }
+
+    /// `section_hashes` extracts full_hash from each section clause.
+    #[test]
+    fn tc976_section_hashes_extracts_clause_hashes() {
+        use crate::doctask_outline::{Clause, ClauseKind, Outline};
+        let outline = Outline {
+            sections: vec![
+                Clause {
+                    ordinal: 1,
+                    key: "H1:1".into(),
+                    kind: ClauseKind::Heading,
+                    number: Some("1".into()),
+                    title: "Title".into(),
+                    level: 1,
+                    first_line: 1,
+                    last_line: 2,
+                    byte_start: 0,
+                    byte_end: 20,
+                    full_hash: "hash1".into(),
+                    body_hash: "body1".into(),
+                    body_lines: 1,
+                    body_chars: 10,
+                },
+                Clause {
+                    ordinal: 2,
+                    key: "H2:1".into(),
+                    kind: ClauseKind::Heading,
+                    number: Some("1.1".into()),
+                    title: "Section".into(),
+                    level: 2,
+                    first_line: 3,
+                    last_line: 5,
+                    byte_start: 21,
+                    byte_end: 50,
+                    full_hash: "hash2".into(),
+                    body_hash: "body2".into(),
+                    body_lines: 2,
+                    body_chars: 20,
+                },
+            ],
+            rows: vec![],
+        };
+        let hashes = section_hashes(&outline);
+        assert_eq!(hashes, vec!["hash1", "hash2"]);
+    }
+
+    /// `is_settled_state` returns true for the five settled states.
+    #[test]
+    fn tc977_is_settled_state_recognizes_settled() {
+        assert!(is_settled_state(AnchorState::Valid.as_str()));
+        assert!(is_settled_state(AnchorState::NeedsReview.as_str()));
+        assert!(is_settled_state(AnchorState::Relocated.as_str()));
+        assert!(is_settled_state(AnchorState::Ambiguous.as_str()));
+        assert!(is_settled_state(AnchorState::Orphaned.as_str()));
+        assert!(!is_settled_state(AnchorState::Unknown.as_str()));
+        assert!(!is_settled_state(AnchorState::FileMissing.as_str()));
+        assert!(!is_settled_state(AnchorState::Unchecked.as_str()));
+    }
+
+    /// `finish` marks changed when any field differs from the stored anchor.
+    #[test]
+    fn tc978_finish_marks_changed() {
+        use crate::doctask_model::AnchorState;
+        use crate::doctask_store::AnchorRecord;
+
+        let anchor = AnchorRecord {
+            id: "a1".into(),
+            file_id: "f1".into(),
+            base_version_id: "bv1".into(),
+            baseline_id: "b1".into(),
+            section_key: "ROOT".into(),
+            clause_id: "c1".into(),
+            title: "Test".into(),
+            level: 1,
+            line_start: 1,
+            line_end: 10,
+            full_hash: "fh1".into(),
+            body_hash: "bh1".into(),
+            state: AnchorState::Valid.as_str().into(),
+            current_version_id: "v1".into(),
+            current_key: "key1".into(),
+            current_hash: "h1".into(),
+            reviewed_version_id: "rv1".into(),
+            updated_at: "2024-01-01T00:00:00Z".into(),
+        };
+
+        let base_assessment = Assessment {
+            target_id: "f1".into(),
+            state: AnchorState::Valid.as_str().into(),
+            key: "key1".into(),
+            method: "none".into(),
+            version_id: "v1".into(),
+            current_hash: "h1".into(),
+            fill: None,
+            changed: false,
+        };
+
+        // Same as anchor -> not changed
+        let result = finish(base_assessment.clone(), &anchor);
+        assert!(!result.changed);
+
+        // Different state -> changed
+        let mut assessment2 = base_assessment.clone();
+        assessment2.state = AnchorState::FileMissing.as_str().into();
+        let result2 = finish(assessment2, &anchor);
+        assert!(result2.changed);
+
+        // Different key -> changed
+        let mut assessment3 = base_assessment.clone();
+        assessment3.key = "key2".into();
+        let result3 = finish(assessment3, &anchor);
+        assert!(result3.changed);
+
+        // Different version -> changed
+        let mut assessment4 = base_assessment.clone();
+        assessment4.version_id = "v2".into();
+        let result4 = finish(assessment4, &anchor);
+        assert!(result4.changed);
+
+        // Different hash -> changed
+        let mut assessment5 = base_assessment.clone();
+        assessment5.current_hash = "h2".into();
+        let result5 = finish(assessment5, &anchor);
+        assert!(result5.changed);
+
+        // Fill present -> changed
+        let mut assessment6 = base_assessment.clone();
+        assessment6.fill = Some(crate::doctask_store::AnchorFingerprint {
+            baseline_id: "b1".into(),
+            section_key: "ROOT".into(),
+            clause_number: "1".into(),
+            title: "Test".into(),
+            level: 1,
+            line_start: 1,
+            line_end: 10,
+            full_hash: "fh1".into(),
+            body_hash: "bh1".into(),
+        });
+        let result6 = finish(assessment6, &anchor);
+        assert!(result6.changed);
+    }
+
+    /// `extension_of` extracts lowercase extension or empty string.
+    #[test]
+    fn tc979_extension_of_handles_various_paths() {
+        assert_eq!(extension_of("path/to/file.md"), "md");
+        assert_eq!(extension_of("FILE.MD"), "md");
+        assert_eq!(extension_of("no_extension"), "");
+        assert_eq!(extension_of("path/to/.hidden"), "");
+        assert_eq!(extension_of("archive.tar.gz"), "gz");
+        assert_eq!(extension_of(""), "");
+    }
+
+    /// `step` wraps NewEvent with a new UUID id.
+    #[test]
+    fn tc980_step_wraps_event() {
+        use crate::doctask_model::ActorKind;
+        use crate::doctask_store::NewEvent;
+        let event = NewEvent {
+            task_id: "T-1".into(),
+            file_id: "f1".into(),
+            subject_kind: "task".into(),
+            subject_id: "T-1".into(),
+            kind: "task_created".into(),
+            from_status: "".into(),
+            to_status: "open".into(),
+            actor: "test".into(),
+            actor_kind: ActorKind::Human,
+            session: "s1".into(),
+            claimed_session: "".into(),
+            payload_json: "{}".into(),
+        };
+        let step = step(event);
+        assert!(!step.id.is_empty());
+        assert!(Uuid::parse_str(&step.id).is_ok());
+    }
+
+    /// `text` creates a Value::Text.
+    #[test]
+    fn tc981_text_creates_value_text() {
+        let v = text("hello");
+        assert_eq!(v, Value::Text("hello".into()));
+    }
+
+    /// `new_id` generates a valid UUID v4 string.
+    #[test]
+    fn tc982_new_id_generates_uuid() {
+        let id1 = new_id();
+        let id2 = new_id();
+        assert_ne!(id1, id2);
+        assert!(Uuid::parse_str(&id1).is_ok());
+        assert!(Uuid::parse_str(&id2).is_ok());
+    }
+
+    /// `now` returns an RFC3339 timestamp.
+    #[test]
+    fn tc983_now_returns_rfc3339() {
+        let ts = now();
+        assert!(chrono::DateTime::parse_from_rfc3339(&ts).is_ok());
     }
 }

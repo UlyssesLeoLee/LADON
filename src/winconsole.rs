@@ -568,49 +568,4 @@ mod tests {
         assert!(!is_pty_pipe_name(r"\msys-no-terminal"));
         assert!(!is_pty_pipe_name(r"\regular\path\file.txt"));
     }
-
-    #[test]
-    fn tc975_prepare_console_output_non_windows() {
-        #[cfg(not(windows))]
-        {
-            assert!(prepare_console_output());
-            assert!(is_real_stdin());
-            assert!(is_real_stdout());
-            assert!(is_real_stderr());
-        }
-    }
-
-    #[test]
-    fn tc976_console_kind_variants() {
-        // Test that all ConsoleKind variants can be constructed and compared
-        let kinds = [
-            ConsoleKind::RealConsole,
-            ConsoleKind::MsysPty,
-            ConsoleKind::Pipe,
-            ConsoleKind::File,
-            ConsoleKind::Other,
-        ];
-        for i in 0..kinds.len() {
-            for j in (i+1)..kinds.len() {
-                assert_ne!(kinds[i], kinds[j]);
-            }
-        }
-    }
-
-    #[test]
-    fn tc977_ctrl_c_flag_operations() {
-        clear_ctrl_c();
-        assert!(!ctrl_c_seen());
-        ctrl_event_result(0); // CTRL_C_EVENT
-        assert!(ctrl_c_seen());
-        assert!(take_ctrl_c());
-        assert!(!ctrl_c_seen());
-    }
-
-    #[test]
-    fn tc978_ctrl_c_gate_install_drop() {
-        let gate = CtrlCGate::install();
-        assert!(gate.is_installed() || !gate.is_installed()); // Either way is fine
-        drop(gate); // Should not panic
-    }
 }

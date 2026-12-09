@@ -2569,4 +2569,202 @@ mod tests {
         assert!(other.is_err());
         assert_eq!(attempts.get(), 1);
     }
+
+    /// `validate_event` rejects empty kind and invalid JSON payload.
+    #[test]
+    fn tc869_validate_event_checks() {
+        use super::NewEvent;
+        use crate::doctask_model::ActorKind;
+
+        // Valid transition event
+        let valid = NewEvent {
+            task_id: "T-1".into(),
+            file_id: "f1".into(),
+            subject_kind: "task".into(),
+            subject_id: "T-1".into(),
+            kind: "transition".into(),
+            from_status: "open".into(),
+            to_status: "working".into(),
+            actor: "human".into(),
+            actor_kind: ActorKind::Human,
+            session: "s1".into(),
+            claimed_session: "".into(),
+            payload_json: "{}".into(),
+        };
+        assert!(validate_event(&valid).is_ok());
+
+        // Empty kind
+        let mut invalid = valid.clone();
+        invalid.kind = "".into();
+        assert!(validate_event(&invalid).is_err());
+
+        // Invalid JSON payload
+        let mut invalid = valid.clone();
+        invalid.payload_json = "{not json}".into();
+        assert!(validate_event(&invalid).is_err());
+
+        // Evidence event with valid JSON
+        let evidence = NewEvent {
+            task_id: "T-1".into(),
+            file_id: "f1".into(),
+            subject_kind: "task".into(),
+            subject_id: "T-1".into(),
+            kind: "evidence".into(),
+            from_status: "".into(),
+            to_status: "".into(),
+            actor: "human".into(),
+            actor_kind: ActorKind::Human,
+            session: "s1".into(),
+            claimed_session: "".into(),
+            payload_json: r#"{"kind":"test_run","result":"pass"}"#.into(),
+        };
+        assert!(validate_event(&evidence).is_ok());
+
+        // Evidence with invalid JSON
+        let mut bad = evidence.clone();
+        bad.payload_json = r#"{"kind":"test_run"}"#.into(); // valid JSON but missing result
+        // This should still pass because validate_event only checks JSON validity
+        assert!(validate_event(&bad).is_ok());
+    }
+
+    /// `is_lock_error` classifies turso errors correctly.
+    #[test]
+    fn tc870_is_lock_error_variants() {
+        assert!(is_lock_error(&turso::Error::Busy("locked".into())));
+        assert!(is_lock_error(&turso::Error::BusySnapshot("snap".into())));
+        assert!(!is_lock_error(&turso::Error::Constraint("UNIQUE".into())));
+        assert!(!is_lock_error(&turso::Error::Error("corrupt".into())));
+    }
+
+    /// `is_chain_conflict` detects prev_hash unique constraint failures.
+    #[test]
+    fn tc871_is_chain_conflict_detection() {
+        let prev_hash_conflict = anyhow::Error::from(turso::Error::Constraint(
+            "UNIQUE constraint failed: doc_task_events.prev_hash".into(),
+        ));
+        assert!(is_chain_conflict(&prev_hash_conflict));
+
+        let id_conflict = anyhow::Error::from(turso::Error::Constraint(
+            "UNIQUE constraint failed: doc_task_events.id".into(),
+        ));
+        assert!(!is_chain_conflict(&id_conflict));
+
+        let busy_wrapped = anyhow::Error::from(turso::Error::Busy(
+            "UNIQUE constraint failed: doc_task_events.prev_hash".into(),
+        ));
+        assert!(!is_chain_conflict(&busy_wrapped));
+
+        let plain = anyhow::anyhow!("doc_task_events.prev_hash");
+        assert!(!is_chain_conflict(&plain));
+    }
+
+    /// `is_identifier` validates SQL identifiers.
+    #[test]
+    fn tc872_is_identifier_rules() {
+        assert!(is_identifier("doc_tasks"));
+        assert!(is_identifier("doc_tasks_123"));
+        assert!(is_identifier("a"));
+        assert!(!is_identifier("")); // empty
+        assert!(!is_identifier("9table")); // starts with digit
+        assert!(!is_identifier("Table")); // uppercase
+        assert!(!is_identifier("table-name")); // hyphen
+        assert!(!is_identifier("table name")); // space
+        assert!(!is_identifier("table;drop")); // semicolon
+        assert!(!is_identifier("table'")); // quote
+    }
+
+    /// `is_doc_table` identifies document-managed tables.
+    #[test]
+    fn tc873_is_doc_table_check() {
+        // All tables in DOC_TABLES are doc tables
+        assert!(is_doc_table("doc_counters"));
+        assert!(is_doc_table("doc_baselines"));
+        assert!(is_doc_table("doc_anchors"));
+        assert!(is_doc_table("doc_task_meta"));
+        assert!(is_doc_table("doc_annotation_meta"));
+        assert!(is_doc_table("doc_task_deps"));
+        assert!(is_doc_table("doc_task_events"));
+        assert!(is_doc_table("doc_task_plans"));
+        assert!(is_doc_table("doc_task_approvals"));
+        assert!(is_doc_table("doc_task_links"));
+        assert!(is_doc_table("doc_task_evidence"));
+        assert!(is_doc_table("doc_file_lineage"));
+        assert!(is_doc_table("doc_agent_sessions"));
+        assert!(is_doc_table("doc_agent_disclosures"));
+
+        // Non-doc tables
+        assert!(!is_doc_table("doc_tasks")); // this is a view, not a table
+        assert!(!is_doc_table("doc_annotations")); // this is a view
+        assert!(!is_doc_table("other_table"));
+    }
+
+    /// `parse_anchor_key` handles various formats.
+    #[test]
+    fn tc874_parse_anchor_key_formats() {
+        use super::ROOT_TITLE;
+
+        // Standard H1:Title#num
+        assert_eq!(parse_anchor_key("H1:Scope#1"), (1, "Scope".to_string()));
+        assert_eq!(parse_anchor_key("H2:Rules#42"), (2, "Rules".to_string()));
+        assert_eq!(parse_anchor_key("H3:Deep#999"), (3, "Deep".to_string()));
+
+        // Title with # in it
+        assert_eq!(parse_anchor_key("H1:C#1#2"), (1, "C#1".to_string()));
+
+        // ROOT special case (uppercase only)
+        assert_eq!(parse_anchor_key("ROOT"), (0, ROOT_TITLE.to_string()));
+        assert_eq!(parse_anchor_key("root"), (0, String::new())); // lowercase not recognized
+
+        // Invalid formats
+        assert_eq!(parse_anchor_key("bogus"), (0, String::new()));
+        assert_eq!(parse_anchor_key("H:X#1"), (0, String::new()));
+        assert_eq!(parse_anchor_key("H1:NoHash"), (0, String::new()));
+        assert_eq!(parse_anchor_key(""), (0, String::new()));
+        // Large level numbers are parsed (no upper bound check)
+        assert_eq!(parse_anchor_key("H99:Title#1"), (99, "Title".to_string()));
+    }
+
+    /// `legacy_payload` builds JSON with sha256 for non-state events.
+    #[test]
+    fn tc875_legacy_payload_variants() {
+        // State change with valid state
+        let (json, state) = legacy_payload("task.state_changed", "working");
+        assert_eq!(state, Some("working".to_string()));
+        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(body["legacy"], true);
+        assert_eq!(body["payload"], "working");
+
+        // State change with invalid state
+        let (json, state) = legacy_payload("task.state_changed", "not-a-state");
+        assert_eq!(state, None);
+        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(body["legacy"], true);
+        assert!(body["sha256"].is_string());
+        assert_eq!(body["bytes"], 11);
+
+        // Empty payload
+        let (json, state) = legacy_payload("task.state_changed", "");
+        assert_eq!(state, None);
+        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(body["sha256"].is_string());
+
+        // Task created (non-state event)
+        let (json, state) = legacy_payload("task.created", "Secret Title Alpha");
+        assert_eq!(state, None);
+        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(body["bytes"], "Secret Title Alpha".len());
+        assert!(!json.contains("Secret Title Alpha")); // hidden in sha256
+
+        // Annotation created (non-state event)
+        let (json, _) = legacy_payload("annotation.created", "Secret Note Beta");
+        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(!json.contains("Secret Note Beta")); // hidden in sha256
+        assert_eq!(body["bytes"], "Secret Note Beta".len());
+
+        // Unknown event kind
+        let (json, state) = legacy_payload("unknown.event", "data");
+        assert_eq!(state, None);
+        let body: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(body["sha256"].is_string());
+    }
 }

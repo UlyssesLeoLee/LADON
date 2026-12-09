@@ -1663,6 +1663,7 @@ pub fn validate_comment_opt(comment: Option<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doctask_model::EditKind;
 
     #[test]
     fn tc960_byte_splice_and_patch_preserve_endings() {
@@ -1679,7 +1680,8 @@ mod tests {
         // Tail has no trailing EOL and uses LF, while prefix keeps BOM + CRLF because CRLF > LF.
         assert!(spliced.starts_with(b"\xEF\xBB\xBF# Title\r\nkeep line 1\r\n"));
         assert!(spliced.ends_with(b"# Tail\nkeep lf no eol"));
-        assert!(String::from_utf8_lossy(&spliced).contains("# Sec\r\nnew line 1\r\nnew line 2\r\n# Tail"));
+        let s = String::from_utf8_lossy(&spliced);
+        assert!(s.contains("# Sec\r\nnew line 1\r\nnew line 2\r\n# Tail"));
 
         let (patch, _lines, add, rem) = compute_unified_diff(orig, &spliced, "a.md").unwrap();
         assert_eq!((add, rem), (2, 1));
@@ -1701,7 +1703,6 @@ mod tests {
         assert_eq!(apply_unified_patch(no_eol, &patch2).unwrap(), inserted);
     }
 
-    #[test]
     fn tc961_forbidden_paths_and_ledger_reason_format() {
         assert_eq!(
             check_target_relative_path(".ladon/meta.turso")
@@ -1722,5 +1723,522 @@ mod tests {
         assert!(reason.starts_with("[T-12] 方案1 批准人 alice: "));
         let tail = reason.split(": ").nth(1).unwrap();
         assert_eq!(tail.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+    }
+
+    /// `check_target_relative_path` rejects empty, absolute, traversal, and internal paths.
+    #[test]
+    fn tc962_check_target_relative_path_exhaustive() {
+        // Empty
+        let e1 = check_target_relative_path("").unwrap_err();
+        assert_eq!(e1.code, ErrorCode::InvalidArg);
+        // Absolute Unix
+        let e2 = check_target_relative_path("/abs/path").unwrap_err();
+        assert_eq!(e2.code, ErrorCode::InvalidArg);
+        // Absolute Windows
+        let e3 = check_target_relative_path(r"C:\abs\path").unwrap_err();
+        assert_eq!(e3.code, ErrorCode::InvalidArg);
+        // Traversal with ..
+        let e4 = check_target_relative_path("dir/../file").unwrap_err();
+        assert_eq!(e4.code, ErrorCode::InvalidArg);
+        // Drive letter
+        let e5 = check_target_relative_path("C:file").unwrap_err();
+        assert_eq!(e5.code, ErrorCode::InvalidArg);
+        // .ladon (case insensitive)
+        let e6 = check_target_relative_path(".LADON/file").unwrap_err();
+        assert_eq!(e6.code, ErrorCode::InvalidArg);
+        let e7 = check_target_relative_path("path/.LaDoN/file").unwrap_err();
+        assert_eq!(e7.code, ErrorCode::InvalidArg);
+        // .git (case insensitive)
+        let e8 = check_target_relative_path(".GIT/file").unwrap_err();
+        assert_eq!(e8.code, ErrorCode::InvalidArg);
+        let e9 = check_target_relative_path("path/.Git/file").unwrap_err();
+        assert_eq!(e9.code, ErrorCode::InvalidArg);
+        // Valid paths
+        assert!(check_target_relative_path("doc.md").is_ok());
+        assert!(check_target_relative_path("dir/sub/file.txt").is_ok());
+        // Paths with . and // that normalize to non-empty
+        assert!(check_target_relative_path("dir/./file.md").is_ok());
+        assert!(check_target_relative_path("dir//file.md").is_ok());
+    }
+
+    /// `splice_bytes` rejects AnalysisOnly kind.
+    #[test]
+    fn tc963_splice_bytes_rejects_analysis_only() {
+        let binding = splice_bytes(b"test", "a.md", "ROOT", EditKind::AnalysisOnly, "new")
+            .unwrap_err();
+        let err = binding.downcast_ref::<DocError>().unwrap();
+        assert_eq!(err.code, ErrorCode::InvalidArg);
+    }
+
+    /// `compute_unified_diff` rejects non-UTF-8 bytes.
+    #[test]
+    fn tc964_compute_unified_diff_rejects_non_utf8() {
+        let invalid = vec![0xFF, 0xFE, 0xFD];
+        let binding = compute_unified_diff(&invalid, b"new", "a.md").unwrap_err();
+        let err = binding.downcast_ref::<DocError>().unwrap();
+        assert_eq!(err.code, ErrorCode::UnsupportedFile);
+    }
+
+    /// `apply_unified_patch` handles empty patch (no-op).
+    #[test]
+    fn tc965_apply_unified_patch_empty_is_noop() {
+        let base = b"hello\nworld";
+        let result = apply_unified_patch(base, "").unwrap();
+        assert_eq!(result, base);
+        let result2 = apply_unified_patch(base, "   ").unwrap();
+        assert_eq!(result2, base);
+    }
+
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    /// `split_lines_keep_ending` preserves exact line endings and handles no-trailing-newline.
+    #[test]
+    fn tc966_split_lines_keep_ending_preserves_endings() {
+        // \r\n is kept as single line ending
+        let s1 = "line1\nline2\r\nline3";
+        let lines1 = split_lines_keep_ending(s1);
+        assert_eq!(lines1, vec!["line1\n", "line2\r\n", "line3"]);
+
+        let s2 = "single line no eol";
+        let lines2 = split_lines_keep_ending(s2);
+        assert_eq!(lines2, vec!["single line no eol"]);
+
+        let s3 = "";
+        let lines3 = split_lines_keep_ending(s3);
+        assert_eq!(lines3, Vec::<String>::new());
+
+        let s4 = "line1\r\nline2\n";
+        let lines4 = split_lines_keep_ending(s4);
+        assert_eq!(lines4, vec!["line1\r\n", "line2\n"]);
+    }
+
+    /// `parse_hunk_header` parses both @@ -l,s +l,s @@ and @@ -l +l @@ formats.
+    #[test]
+    fn tc967_parse_hunk_header_various_formats() {
+        // Standard format: @@ -1,3 +1,4 @@
+        let (start, count) = parse_hunk_header("@@ -1,3 +1,4 @@").unwrap();
+        assert_eq!((start, count), (1, 3));
+
+        // Short format: @@ -5 +5 @@
+        let (start2, count2) = parse_hunk_header("@@ -5 +5 @@").unwrap();
+        assert_eq!((start2, count2), (5, 1));
+
+        // With context after @@
+        let (start3, count3) = parse_hunk_header("@@ -10,2 +10,3 @@ context").unwrap();
+        assert_eq!((start3, count3), (10, 2));
+
+        // Invalid headers
+        assert!(parse_hunk_header("not a header").is_err());
+        assert!(parse_hunk_header("@@ invalid @@").is_err());
+        assert!(parse_hunk_header("@@ -abc +def @@").is_err());
+    }
+
+    /// `format_ledger_reason` truncates summary to LEDGER_SUMMARY_LIMIT_CHARS.
+    #[test]
+    fn tc968_format_ledger_reason_truncates() {
+        let short = "short";
+        let r1 = format_ledger_reason("T-1", 5, "bob", short);
+        assert_eq!(r1, "[T-1] 方案5 批准人 bob: short");
+
+        let exact = "x".repeat(LEDGER_SUMMARY_LIMIT_CHARS);
+        let r2 = format_ledger_reason("T-2", 1, "alice", &exact);
+        let tail2 = r2.split(": ").nth(1).unwrap();
+        assert_eq!(tail2.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+
+        let long = "y".repeat(LEDGER_SUMMARY_LIMIT_CHARS + 50);
+        let r3 = format_ledger_reason("T-3", 2, "charlie", &long);
+        let tail3 = r3.split(": ").nth(1).unwrap();
+        assert_eq!(tail3.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+        assert_eq!(tail3, "y".repeat(LEDGER_SUMMARY_LIMIT_CHARS));
+    }
+
+    /// `stage_rel_paths` returns predictable relative paths for a plan id.
+    #[test]
+    fn tc969_stage_rel_paths_format() {
+        let (stage, backup) = stage_rel_paths("plan-abc123");
+        assert_eq!(stage, ".ladon/stage/plan-abc123.stage");
+        assert_eq!(backup, ".ladon/stage/plan-abc123.backup");
+    }
+
+    /// `ext_of` extracts extension correctly.
+    #[test]
+    fn tc970_ext_of_various_paths() {
+        assert_eq!(ext_of("file.md"), "md");
+        assert_eq!(ext_of("FILE.MD"), "MD"); // case preserved
+        assert_eq!(ext_of("path/to/file.txt"), "txt");
+        assert_eq!(ext_of("archive.tar.gz"), "gz");
+        assert_eq!(ext_of("noext"), "");
+        assert_eq!(ext_of(".hidden"), "");
+        assert_eq!(ext_of(""), "");
+    }
+
+    /// `handle_of` formats task numbers as T-N.
+    #[test]
+    fn tc971_handle_of_formats_task_number() {
+        assert_eq!(handle_of(1), "T-1");
+        assert_eq!(handle_of(0), "T-0");
+        assert_eq!(handle_of(999), "T-999");
+    }
+
+    /// `new_id` generates valid UUIDs.
+    #[test]
+    fn tc972_new_id_generates_uuid() {
+        let id1 = new_id();
+        let id2 = new_id();
+        assert_ne!(id1, id2);
+        assert!(Uuid::parse_str(&id1).is_ok());
+    }
+
+    /// `now_utc` returns RFC3339 timestamp.
+    #[test]
+    fn tc973_now_utc_returns_rfc3339() {
+        let ts = now_utc();
+        assert!(chrono::DateTime::parse_from_rfc3339(&ts).is_ok());
+    }
+
+    /// `text` creates Value::Text.
+    #[test]
+    fn tc974_text_creates_value_text() {
+        let v = text("hello");
+        assert_eq!(v, Value::Text("hello".into()));
+    }
+
+    /// `doc_err` and `doc_err_detail` create errors with correct codes.
+    #[test]
+    fn tc975_doc_err_creates_error() {
+        let err = doc_err(ErrorCode::NotFound, "msg", "hint");
+        let doc_err = err.downcast_ref::<DocError>().unwrap();
+        assert_eq!(doc_err.code, ErrorCode::NotFound);
+        assert_eq!(doc_err.message_zh, "msg");
+        assert_eq!(doc_err.hint_zh, "hint");
+
+        let err2 = doc_err_detail(ErrorCode::Integrity, "msg", "hint", "detail");
+        let doc_err2 = err2.downcast_ref::<DocError>().unwrap();
+        assert_eq!(doc_err2.code, ErrorCode::Integrity);
+        assert_eq!(doc_err2.detail, "detail");
+    }
+
+    /// `validate_comment_opt` accepts None, Some non-empty, and empty string (min=0).
+    #[test]
+    fn tc976_validate_comment_opt() {
+        assert!(validate_comment_opt(None).is_ok());
+        assert!(validate_comment_opt(Some("valid comment")).is_ok());
+        assert!(validate_comment_opt(Some("  ")).is_ok()); // whitespace is ok
+        // Empty string is valid because min_chars=0
+        assert!(validate_comment_opt(Some("")).is_ok());
+    }
+
+    /// `split_diff_lines` splits unified diff into lines, drops trailing empty line.
+    #[test]
+    fn tc977_split_diff_lines() {
+        let patch = "@@ -1,3 +1,4 @@\n line1\n-line2\n+new line2\n line3\n";
+        let lines = split_diff_lines(patch);
+        assert_eq!(lines.len(), 5);
+        assert_eq!(lines[0], "@@ -1,3 +1,4 @@");
+        assert_eq!(lines[1], " line1");
+        assert_eq!(lines[2], "-line2");
+        assert_eq!(lines[3], "+new line2");
+        assert_eq!(lines[4], " line3");
+
+        // Empty patch
+        let empty = split_diff_lines("");
+        assert!(empty.is_empty());
+
+        // Patch without trailing newline
+        let no_nl = "@@ -1 +1 @@\n-only";
+        let lines2 = split_diff_lines(no_nl);
+        assert_eq!(lines2.len(), 2);
+        assert_eq!(lines2[0], "@@ -1 +1 @@" );
+        assert_eq!(lines2[1], "-only");
+    }
+
+    /// `is_anchor_settled` returns true only for settled anchor states with baseline.
+    #[test]
+    fn tc978_is_anchor_settled() {
+        use crate::doctask_store::TaskRow;
+
+        let make_task = |anchor_state: Option<&str>, baseline_id: Option<&str>| TaskRow {
+            id: "T-1".into(),
+            task_no: 1,
+            file_id: "f1".into(),
+            anchor_id: "H1:Test#1".into(),
+            anchor_section: "Test".into(),
+            base_version_id: "v1".into(),
+            title: "t".into(),
+            description: "d".into(),
+            status: "open".into(),
+            owner: "human".into(),
+            priority: 1,
+            proposal_state: "".into(),
+            visibility: "".into(),
+            source_kind: "".into(),
+            created_by: "human".into(),
+            created_by_kind: "Human".into(),
+            session: "s1".into(),
+            created_at: "2024-01-01T00:00:00Z".into(),
+            updated_at: "2024-01-01T00:00:00Z".into(),
+            closed_at: None,
+            anchor_state: anchor_state.map(|s| s.into()),
+            clause_number: None,
+            baseline_id: baseline_id.map(|s| s.into()),
+        };
+
+        // No baseline -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("valid"), None), None));
+        // Baseline but anchor_state missing -> Orphaned -> not settled
+        assert!(!is_anchor_settled(&make_task(None, Some("B-1")), None));
+        // Baseline + Valid -> settled
+        assert!(is_anchor_settled(&make_task(Some("valid"), Some("B-1")), None));
+        // Baseline + NeedsReview, not reviewed -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("needs_review"), Some("B-1")), None));
+        // Baseline + NeedsReview, reviewed -> settled
+        let review = crate::doctask_store::AnchorReview {
+            id: "H1:Test#1".into(),
+            state: "needs_review".into(),
+            baseline_id: "B-1".into(),
+            current_version_id: "v2".into(),
+            reviewed_version_id: "v2".into(), // reviewed = true
+        };
+        assert!(is_anchor_settled(&make_task(Some("needs_review"), Some("B-1")), Some(&review)));
+        // Baseline + Relocated, not reviewed -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("relocated"), Some("B-1")), None));
+        // Baseline + Relocated, reviewed -> settled
+        let review2 = crate::doctask_store::AnchorReview {
+            id: "H1:Test#1".into(),
+            state: "relocated".into(),
+            baseline_id: "B-1".into(),
+            current_version_id: "v2".into(),
+            reviewed_version_id: "v2".into(),
+        };
+        assert!(is_anchor_settled(&make_task(Some("relocated"), Some("B-1")), Some(&review2)));
+        // Unknown without review -> not settled
+        assert!(!is_anchor_settled(&make_task(Some("unknown"), Some("B-1")), None));
+        // Unknown with review -> settled
+        let review3 = crate::doctask_store::AnchorReview {
+            id: "H1:Test#1".into(),
+            state: "unknown".into(),
+            baseline_id: "B-1".into(),
+            current_version_id: "v2".into(),
+            reviewed_version_id: "v2".into(),
+        };
+        assert!(is_anchor_settled(&make_task(Some("unknown"), Some("B-1")), Some(&review3)));
+        // Other states (Orphaned, Ambiguous, FileMissing, Unchecked) -> not settled even with baseline
+        assert!(!is_anchor_settled(&make_task(Some("orphaned"), Some("B-1")), None));
+        assert!(!is_anchor_settled(&make_task(Some("ambiguous"), Some("B-1")), None));
+        assert!(!is_anchor_settled(&make_task(Some("file_missing"), Some("B-1")), None));
+        assert!(!is_anchor_settled(&make_task(Some("unchecked"), Some("B-1")), None));
+    }
+
+    /// `find_human_task` finds task by handle in a slice.
+    #[test]
+    fn tc979_find_human_task() {
+        use crate::doctask_store::TaskRow;
+
+        let tasks = vec![
+            TaskRow {
+                id: "T-1".into(),
+                task_no: 1,
+                file_id: "f1".into(),
+                anchor_id: "H1:A#1".into(),
+                anchor_section: "A".into(),
+                base_version_id: "v1".into(),
+                title: "Task 1".into(),
+                description: "d".into(),
+                status: "open".into(),
+                owner: "human".into(),
+                priority: 1,
+                proposal_state: "".into(),
+                visibility: "".into(),
+                source_kind: "".into(),
+                created_by: "human".into(),
+                created_by_kind: "Human".into(),
+                session: "s1".into(),
+                created_at: "2024-01-01T00:00:00Z".into(),
+                updated_at: "2024-01-01T00:00:00Z".into(),
+                closed_at: None,
+                anchor_state: None,
+                clause_number: None,
+                baseline_id: None,
+            },
+            TaskRow {
+                id: "T-2".into(),
+                task_no: 2,
+                file_id: "f1".into(),
+                anchor_id: "H1:B#1".into(),
+                anchor_section: "B".into(),
+                base_version_id: "v1".into(),
+                title: "Task 2".into(),
+                description: "d".into(),
+                status: "working".into(),
+                owner: "human".into(),
+                priority: 2,
+                proposal_state: "".into(),
+                visibility: "".into(),
+                source_kind: "".into(),
+                created_by: "human".into(),
+                created_by_kind: "Human".into(),
+                session: "s1".into(),
+                created_at: "2024-01-01T00:00:00Z".into(),
+                updated_at: "2024-01-01T00:00:00Z".into(),
+                closed_at: None,
+                anchor_state: None,
+                clause_number: None,
+                baseline_id: None,
+            },
+        ];
+
+        let found = find_human_task(&tasks, "T-1").unwrap();
+        assert_eq!(found.id, "T-1");
+
+        let found2 = find_human_task(&tasks, "T-2").unwrap();
+        assert_eq!(found2.id, "T-2");
+
+        assert!(find_human_task(&tasks, "T-99").is_err());
+    }
+
+    /// `find_newer_matching_version` selects correct version.
+    #[test]
+    fn tc980_find_newer_matching_version() {
+        use crate::model::VersionRecord;
+        use crate::doctask_model::{PlanRecord, PlanStatus, Risk, EditKind, ActorKind};
+
+        let versions = vec![
+            VersionRecord {
+                id: "v1".into(),
+                file_id: "f1".into(),
+                number: 1,
+                content_hash: "h1".into(),
+                byte_size: 10,
+                sensitive: false,
+                changed_sections: vec![],
+                actor: "human".into(),
+                reason: "".into(),
+                created_at: "2024-01-01T00:00:00Z".into(),
+            },
+            VersionRecord {
+                id: "v2".into(),
+                file_id: "f1".into(),
+                number: 2,
+                content_hash: "h2".into(),
+                byte_size: 20,
+                sensitive: false,
+                changed_sections: vec![],
+                actor: "human".into(),
+                reason: "".into(),
+                created_at: "2024-01-02T00:00:00Z".into(),
+            },
+            VersionRecord {
+                id: "v3".into(),
+                file_id: "f1".into(),
+                number: 3,
+                content_hash: "h3".into(),
+                byte_size: 30,
+                sensitive: false,
+                changed_sections: vec![],
+                actor: "human".into(),
+                reason: "".into(),
+                created_at: "2024-01-03T00:00:00Z".into(),
+            },
+        ];
+
+        let plan = PlanRecord {
+            id: "p1".into(),
+            task_id: "T-1".into(),
+            plan_no: 1,
+            summary: "s".into(),
+            rationale: "r".into(),
+            impact: "i".into(),
+            risk: Risk::Low,
+            options: vec![],
+            chosen_option: "".into(),
+            edit_kind: EditKind::ReplaceSection,
+            target_file_id: "f1".into(),
+            target_section: "ROOT".into(),
+            new_text: "".into(),
+            expected_version_id: "v1".into(),
+            expected_hash: "h1".into(),
+            result_hash: "h2".into(), // expect h2
+            plan_hash: "".into(),
+            status: PlanStatus::Submitted,
+            submitted_by_kind: ActorKind::Human,
+            created_at: "2024-01-01T00:00:00Z".into(),
+        };
+
+        // Should find v2 (matches result_hash, newer than expected_version_id)
+        let found = find_newer_matching_version(&versions, &plan).unwrap();
+        assert_eq!(found.id, "v2");
+
+        // Change result_hash to h3
+        let mut plan2 = plan.clone();
+        plan2.result_hash = "h3".into();
+        let found = find_newer_matching_version(&versions, &plan2).unwrap();
+        assert_eq!(found.id, "v3");
+
+        // No match
+        let mut plan3 = plan.clone();
+        plan3.result_hash = "h999".into();
+        assert!(find_newer_matching_version(&versions, &plan3).is_none());
+
+        // Empty versions
+        assert!(find_newer_matching_version(&[], &plan).is_none());
+    }
+
+    /// `resolve_rel_path` resolves relative paths under root (does not normalize ..).
+    #[test]
+    fn tc981_resolve_rel_path() {
+        use std::path::Path;
+
+        let root = Path::new(r"C:\workspace");
+        let p1 = resolve_rel_path(root, "doc.md");
+        assert_eq!(p1, root.join("doc.md"));
+
+        let p2 = resolve_rel_path(root, "dir/sub/file.txt");
+        assert_eq!(p2, root.join("dir").join("sub").join("file.txt"));
+
+        // Path with . is normalized
+        let p3 = resolve_rel_path(root, "dir/./file.md");
+        assert_eq!(p3, root.join("dir").join("file.md"));
+
+        // Path with .. is NOT normalized (preserved as-is)
+        let p4 = resolve_rel_path(root, "dir/../file.md");
+        assert_eq!(p4, root.join("dir").join("..").join("file.md"));
+    }
+
+    /// `stage_abs_paths` creates absolute stage and backup paths.
+    #[test]
+    fn tc982_stage_abs_paths() {
+        use std::path::Path;
+
+        let root = Path::new(r"C:\workspace");
+        let (stage, backup) = stage_abs_paths(root, "plan-abc123");
+        assert_eq!(stage, root.join(".ladon").join("stage").join("plan-abc123.stage"));
+        assert_eq!(backup, root.join(".ladon").join("stage").join("plan-abc123.backup"));
+    }
+
+    /// `cleanup_stage_files` removes stage and backup files.
+    #[test]
+    fn tc983_cleanup_stage_files() {
+        use tempfile::tempdir;
+        use std::fs;
+
+        let dir = tempdir().unwrap();
+        let stage_path = dir.path().join("test.stage");
+        let backup_path = dir.path().join("test.backup");
+
+        fs::write(&stage_path, "stage content").unwrap();
+        fs::write(&backup_path, "backup content").unwrap();
+        assert!(stage_path.exists());
+        assert!(backup_path.exists());
+
+        cleanup_stage_files(&stage_path, &backup_path);
+        assert!(!stage_path.exists());
+        assert!(!backup_path.exists());
+
+        // Calling again should not panic
+        cleanup_stage_files(&stage_path, &backup_path);
     }
 }

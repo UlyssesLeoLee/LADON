@@ -4,7 +4,9 @@ on:
     tags:
       - 'v*'
     branches:
-      - fix/compile-errors
+      - main
+      - dev
+      - 'release/*'
 permissions:
   contents: write
 jobs:

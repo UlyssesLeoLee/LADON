@@ -61,6 +61,9 @@ pub mod mcp;
 // records, the panic guard and the stdio serve loop.
 pub mod doctask_mcp;
 
+// AI-assisted file discovery MCP: semantic search, vector index, A2A collaboration.
+pub mod mcp_file_discovery;
+
 // Edit plans: target verification, byte-level section splicing, diff preview, safe apply (A1-A4),
 // and crash recovery (`doc recover`).
 pub mod doctask_plan;

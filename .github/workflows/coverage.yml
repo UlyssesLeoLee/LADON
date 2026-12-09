@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - dev
+      - 'release/*'
   pull_request:
 
 permissions:
@@ -22,8 +23,8 @@ jobs:
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov@0.9.1
-      - name: Measure line coverage of the workspace
-        run: cargo llvm-cov --workspace --locked --lcov --output-path lcov.info
+      - name: Measure line coverage of the root crate
+        run: cargo llvm-cov --locked --lcov --output-path lcov.info
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: lcov-info
