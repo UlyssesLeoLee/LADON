@@ -16,15 +16,23 @@ aes-gcm = "0.10"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+glob = "0.3"
 hex = "0.4"
+hnsw_rs = "0.3"
 ignore = "0.4"
+log = "0.4"
+ndarray = "0.17"
+num_cpus = "1.17"
 notify = "8"
+ort = { version = "2.0.0-rc.15", features = ["load-dynamic"] }
 rand = "0.8"
 regex = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
+safetensors = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tokenizers = "0.19"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync"] }
 turso = { version = "=0.8.3", default-features = false, features = ["mimalloc"] }
 url = "2"
