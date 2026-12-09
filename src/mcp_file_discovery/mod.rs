@@ -41,7 +41,7 @@ impl FileDiscoveryEngine {
             config.lexical_index.clone(),
             config.index_path.clone(),
             config.chunker.clone(),
-            embedding_provider,
+            embedding_provider.clone(),
         )?));
 
         // Share the vector and lexical indexes from the indexer
@@ -52,7 +52,7 @@ impl FileDiscoveryEngine {
             vector_index,
             lexical_index,
             config.search.clone(),
-            create_embedding_provider(&config.embedding)?,
+            embedding_provider,
         ));
 
         Ok(Self {

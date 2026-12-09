@@ -64,7 +64,7 @@ pub struct HybridRanker {
     vector_index: Arc<HnswIndex>,
     lexical_index: Arc<LexicalIndex>,
     config: SearchConfig,
-    embedding_provider: Box<dyn super::embedding::EmbeddingProvider>,
+    embedding_provider: Arc<dyn super::embedding::EmbeddingProvider + Send + Sync>,
 }
 
 impl HybridRanker {
@@ -72,7 +72,7 @@ impl HybridRanker {
         vector_index: Arc<HnswIndex>,
         lexical_index: Arc<LexicalIndex>,
         config: SearchConfig,
-        embedding_provider: Box<dyn super::embedding::EmbeddingProvider>,
+        embedding_provider: Arc<dyn super::embedding::EmbeddingProvider + Send + Sync>,
     ) -> Self {
         Self {
             vector_index,

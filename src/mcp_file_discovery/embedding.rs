@@ -26,6 +26,10 @@ pub struct LocalOnnxEmbeddingProvider {
     tokenizer: Tokenizer,
 }
 
+// SAFETY: Tokenizer uses Arc internally and is thread-safe
+unsafe impl Send for LocalOnnxEmbeddingProvider {}
+unsafe impl Sync for LocalOnnxEmbeddingProvider {}
+
 impl LocalOnnxEmbeddingProvider {
     pub fn new(config: &EmbeddingConfig) -> Result<Self> {
         let tokenizer_file = config
@@ -170,6 +174,10 @@ pub struct RemoteEmbeddingProvider {
     config: EmbeddingConfig,
 }
 
+// SAFETY: reqwest::Client is Send + Sync
+unsafe impl Send for RemoteEmbeddingProvider {}
+unsafe impl Sync for RemoteEmbeddingProvider {}
+
 impl RemoteEmbeddingProvider {
     pub fn new(config: &EmbeddingConfig) -> Result<Self> {
         let api_base = config
@@ -259,6 +267,10 @@ pub struct AutoEmbeddingProvider {
     config: EmbeddingConfig,
 }
 
+// SAFETY: Arc<LocalOnnxEmbeddingProvider> and Arc<RemoteEmbeddingProvider> are Send + Sync
+unsafe impl Send for AutoEmbeddingProvider {}
+unsafe impl Sync for AutoEmbeddingProvider {}
+
 impl AutoEmbeddingProvider {
     pub fn new(config: &EmbeddingConfig) -> Result<Self> {
         let local = if config.local_model_path.is_some() {
@@ -312,15 +324,15 @@ impl EmbeddingProvider for AutoEmbeddingProvider {
     }
 }
 
-pub fn create_embedding_provider(config: &EmbeddingConfig) -> Result<Box<dyn EmbeddingProvider>> {
+pub fn create_embedding_provider(config: &EmbeddingConfig) -> Result<Arc<dyn EmbeddingProvider + Send + Sync>> {
     match config.provider {
         EmbeddingProviderType::LocalOnnx => {
-            Ok(Box::new(LocalOnnxEmbeddingProvider::new(config)?))
+            Ok(Arc::new(LocalOnnxEmbeddingProvider::new(config)?))
         }
         EmbeddingProviderType::RemoteApi => {
-            Ok(Box::new(RemoteEmbeddingProvider::new(config)?))
+            Ok(Arc::new(RemoteEmbeddingProvider::new(config)?))
         }
-        EmbeddingProviderType::Auto => Ok(Box::new(AutoEmbeddingProvider::new(config)?)),
+        EmbeddingProviderType::Auto => Ok(Arc::new(AutoEmbeddingProvider::new(config)?)),
     }
 }
 

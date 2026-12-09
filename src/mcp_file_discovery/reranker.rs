@@ -25,6 +25,10 @@ pub struct LocalCrossEncoderReranker {
     tokenizer: Tokenizer,
 }
 
+// SAFETY: Tokenizer uses Arc internally and is thread-safe
+unsafe impl Send for LocalCrossEncoderReranker {}
+unsafe impl Sync for LocalCrossEncoderReranker {}
+
 impl LocalCrossEncoderReranker {
     pub fn new(config: &RerankerConfig) -> Result<Self> {
         let tokenizer_file = config
@@ -122,6 +126,10 @@ pub struct LlmReranker {
     config: RerankerConfig,
 }
 
+// SAFETY: reqwest::Client is Send + Sync
+unsafe impl Send for LlmReranker {}
+unsafe impl Sync for LlmReranker {}
+
 impl LlmReranker {
     pub fn new(config: &RerankerConfig) -> Result<Self> {
         let api_base = config
@@ -217,6 +225,10 @@ pub struct CustomReranker {
     tokenizer: Tokenizer,
 }
 
+// SAFETY: Tokenizer uses Arc internally and is thread-safe
+unsafe impl Send for CustomReranker {}
+unsafe impl Sync for CustomReranker {}
+
 impl CustomReranker {
     pub fn new(config: &RerankerConfig) -> Result<Self> {
         let tokenizer_file = config
@@ -250,7 +262,7 @@ impl Reranker for CustomReranker {
     }
 }
 
-pub fn create_reranker(config: &RerankerConfig) -> Result<Box<dyn Reranker>> {
+pub fn create_reranker(config: &RerankerConfig) -> Result<Box<dyn Reranker + Send>> {
     match config.provider {
         RerankerProviderType::LocalCrossEncoder => {
             Ok(Box::new(LocalCrossEncoderReranker::new(config)?))

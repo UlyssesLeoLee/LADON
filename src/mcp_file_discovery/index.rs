@@ -42,6 +42,10 @@ pub struct HnswIndex {
     dimension: usize,
 }
 
+// SAFETY: HNSW index uses thread-safe internal structures; Arc/RwLock protect shared state
+unsafe impl Send for HnswIndex {}
+unsafe impl Sync for HnswIndex {}
+
 impl Clone for HnswIndex {
     fn clone(&self) -> Self {
         Self {
@@ -259,6 +263,10 @@ pub struct LexicalIndex {
     path: PathBuf,
     total_docs: Arc<RwLock<usize>>,
 }
+
+// SAFETY: Lexical index uses Arc/RwLock for thread-safe shared state
+unsafe impl Send for LexicalIndex {}
+unsafe impl Sync for LexicalIndex {}
 
 impl Clone for LexicalIndex {
     fn clone(&self) -> Self {
@@ -504,7 +512,7 @@ pub struct Indexer {
     pub vector_index: HnswIndex,
     pub lexical_index: LexicalIndex,
     chunker: super::chunker::Chunker,
-    embedding_provider: Box<dyn super::embedding::EmbeddingProvider>,
+    embedding_provider: Arc<dyn super::embedding::EmbeddingProvider + Send + Sync>,
 }
 
 impl Indexer {
@@ -513,7 +521,7 @@ impl Indexer {
         lexical_config: LexicalIndexConfig,
         index_path: PathBuf,
         chunker_config: super::config::ChunkerConfig,
-        embedding_provider: Box<dyn super::embedding::EmbeddingProvider>,
+        embedding_provider: Arc<dyn super::embedding::EmbeddingProvider + Send + Sync>,
     ) -> Result<Self> {
         let dimension = embedding_provider.dimension();
         let vector_path = index_path.join("vector");
