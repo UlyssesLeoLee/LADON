@@ -1056,7 +1056,7 @@
     "name": "任务生命周期与人工批准规则",
     "description": "文档任务状态只按 T1～T11、P1、P2 迁移（11 号文档第 9.3 节）。批准（T3）、驳回（T4）、验收（T6）、取消（T9）、重开（T10）与采纳提案（P1）由人工主体执行；Agent 只能执行 T1、T2（随方案提交）、T5、T7（最新证据为失败时）与 T8；系统只能执行 T11。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 4 节",
     "main_test": "IT-052",
     "tests": [
@@ -1076,7 +1076,7 @@
     "name": "已批准基线登记",
     "description": "文档任务以已批准的基线版本为依据。基线登记与撤销、锚点确认由人工完成；登记时展示版本号与内容哈希，所有者批准的对象是账本中已存在的版本；任务钉在基线版本上，章节解析取自该版本的字节。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 5.3 节",
     "main_test": "IT-051",
     "tests": [
@@ -1093,7 +1093,7 @@
     "name": "条款锚点、指纹与迁移",
     "description": "条款以标题键与正文哈希识别。对账对改名、移动、删除与正文改动分别给出 relocated、needs_review、file_missing、unknown 等显式状态；不静默重定基，重定位须经人工确认。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 5 节",
     "main_test": "IT-055",
     "tests": [
@@ -1113,7 +1113,7 @@
     "name": "任务审计链与完整性校验",
     "description": "每个治理变更在同一 Immediate 事务内追加到 doc_task_events 链。链元组固定并由金标测试锁定；doc verify 重算哈希，检出篡改、删除、状态漂移与人工专属种类的非人工写入。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 4.7～4.9 节",
     "main_test": "IT-049",
     "tests": [
@@ -1130,7 +1130,7 @@
     "name": "存量数据兼容与 Schema 迁移",
     "description": "迁移 004 只由 ensure_schema 应用，Store::init 与 Engine::init 不应用。迁移前成对备份 meta.turso 与 -wal 并按行数核对；0.0.3 形态库升级后旧行逐字节不变；存量任务回填为 local_only 或 unchecked 并导入事件。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 3 节",
     "main_test": "IT-047",
     "tests": [
@@ -1151,7 +1151,7 @@
     "name": "关联、证据、依赖与并行调度",
     "description": "任务之间的依赖形成有向无环图，成环与悬空依赖被拒绝。调度按层分批，并识别写入同一目标的冲突组；关联与证据按设计记录，Agent 写入的证据标注为未核验。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 6.1～6.3、7 节",
     "main_test": "IT-057",
     "tests": [
@@ -1166,7 +1166,7 @@
     "name": "方案、批准与受控写入",
     "description": "文件修改只能经人工批准的方案完成。方案绑定期望版本与哈希；批准界面展示的差异应用于期望版本字节后，与写入字节逐字节相等。应用前外部改动使方案 conflicted 或返回 E_STALE_PLAN，不写入；应用与恢复留下完整的账本与证据链。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 8 节",
     "main_test": "IT-058",
     "tests": [
@@ -1183,7 +1183,7 @@
     "name": "审计报告与 .NEMA 导出",
     "description": "报告与 .NEMA 导出只读取已提交的事件与任务，以 cutoff_seq 为数据截止点；未开启时不含 local_only 文本；导出的 .nema 可被 parse_graph_edges 解析并由 topo_batches 分层。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 6.4、6.5 节",
     "main_test": "IT-066",
     "tests": [
@@ -1199,7 +1199,7 @@
     "name": "一次性命令行 ladon doc",
     "description": "ladon doc 命令树覆盖初始化、基线、批注、任务、依赖、证据、方案、批准、应用、恢复、报告与导出。人工专属命令在非交互输入上以退出码 5 拒绝；annotate 与 task 保持位置参数与既有输出行。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 9 节",
     "main_test": "IT-060",
     "tests": [
@@ -1216,7 +1216,7 @@
     "name": "MCP 文档任务服务器",
     "description": "ladon mcp-serve 以 stdio 提供 14 个 doc_* 工具，其中 13 个由 WP13 注册，doc_plan_submit 由 WP14 追加；工具表不含人工专属工具。业务拒绝与非法参数以不带 error 键的普通结果返回；门禁、配额与披露记录在内容返回之前写入。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 10 节",
     "main_test": "IT-062",
     "tests": [
@@ -1240,7 +1240,7 @@
     "name": "交互控制台",
     "description": "ladon console 提供全部 doc 命令（带或不带 doc 前缀）、收件箱与批准流程、Hermes 启动入口与设置。收件箱以展示哈希绑定，只有精确键入任务号才批准；脚本模式下人工专属命令与 hermes 以退出码 5 拒绝；ladon shell-menu 的文档即任务入口打开该控制台。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 11 节",
     "main_test": "IT-070",
     "tests": [
@@ -1268,7 +1268,7 @@
     "name": "Hermes 受控启动",
     "description": "ladon hermes 以受控方式启动 Hermes。覆盖层与指令文本写入临时目录，退出后清除；子进程环境不含 LADON_* 与被禁的 HERMES_* 变量；参数以列表逐元素传递，不拼接用户文本；恢复会话前做披露检查。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 12 节",
     "main_test": "IT-065",
     "tests": [
@@ -1293,7 +1293,7 @@
     "name": "Agent 外传门禁",
     "description": "Agent 的读取与任务视图经 AgentView 投影。敏感文件内容脱敏，被排除路径及其副本不返回文本，历史版本逐版本判定；规则无效或不可读时失败即关闭；被拒绝、local_only 与不存在的引用返回相同的 E_NOT_FOUND。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 13.1 节",
     "main_test": "IT-054",
     "tests": [
@@ -1314,7 +1314,7 @@
     "name": "文件移动谱系确认",
     "description": "文件移动只生成仅人工可确认的谱系候选。确认前列表保持原路径，确认后批注与任务跟随新路径；候选、确认与拒绝写入事件链，被拒绝的候选不再提议。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/03_detailed_design/57_文档任务模块与HermesCLI详细设计.md 第 5.7 节",
     "main_test": "IT-056",
     "tests": [
@@ -1329,7 +1329,7 @@
     "name": "文件图标与可执行文件图标",
     "description": "ladon.exe 与 ladon-gui.exe 嵌入 LADON 图标。GUI 文件列表按文件类型显示系统图标，取不到时回退为字形占位。交付范围与设计见 58 号文档 WP20 与 3.3 节。",
     "priority": "P0",
-    "implementation_status": "Design",
+    "implementation_status": "Implemented",
     "implementation": "docs/05_operations/58_文档任务与HermesCLI开发WBS.md 第 3.3 节",
     "main_test": "ST-089",
     "tests": [

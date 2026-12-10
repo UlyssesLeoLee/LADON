@@ -2,7 +2,7 @@
 
 Source: `src/entry.rs`
 
-Source-SHA256: `b35770920b262a5d258b2271ae68bc669051c81a34a175ac6c68efe8cab9aa60`
+Source-SHA256: `8aaf2c510069f394d75265ef9aace4bfe98b57d3e32108b0b5bdc45c006ff114`
 
 ## Responsibility
 
@@ -149,3 +149,7 @@ Neither branch contains SQL, store access or any other logic. `--actor` defaults
 - The `doc` command tree, its confirmation flow and its exit codes are in `doctask_cli`; `entry` holds one branch for `doc` and one branch each for `annotate` and `task`, all calling `doctask_cli`.
 - `annotate` and `task` write through the document-task service. Their output lines are unchanged; `task` adds one standard error line with the short handle.
 - `mcp-serve` is parsed in `Cli` like the other subcommands. It is the only subcommand that runs before the engine is opened, so an uninitialized workspace is reported by the MCP host as a single stderr line with code `1`, not as an `Engine::open` failure.
+
+## WP16-WP18 Additions
+- Added `Command::Hermes(hermes::HermesArgs)` and `Command::Console(console::ConsoleArgs)`.
+- Added `Host::open_document_task_console` and `build_document_task_console_command` (`CREATE_NEW_CONSOLE` + discrete argv) for `ShellResult::DocumentTask` (`0x7003`).

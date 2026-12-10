@@ -2,10 +2,12 @@
 //! reach the operating system. Every external effect is reached through the [`Host`] trait.
 use crate::{
     agent_api::{self, AgentApi},
+    console,
     doctask_cli::{self, DocArgs},
     doctask_mcp,
     engine::{normalise_relative, Engine},
     google_oauth,
+    hermes,
     model::FileRecord,
     nema,
     policy::{self, is_root_rule_event, needs_full_scan},
@@ -125,6 +127,10 @@ pub enum Command {
         #[arg(long)]
         global_ignore: Option<PathBuf>,
     },
+    /// Hermes CLI diagnostics, manual configuration printing, and session history.
+    Hermes(hermes::HermesArgs),
+    /// Interactive or scripted LADON document-task console.
+    Console(console::ConsoleArgs),
     Plan {
         version_id: String,
     },
@@ -229,6 +235,31 @@ pub trait Host: Sync {
     fn open_in_explorer(&self, path: &Path) -> Result<()>;
     /// Runs the shell host branch for a file in the current process.
     fn run_isolated_host(&self, path: &Path) -> Result<ShellResult>;
+    /// Launches an interactive document-task console window focused on `path` (`0x7003`, `WP18`).
+    fn open_document_task_console(&self, root: &Path, path: &Path) -> Result<()>;
+}
+
+/// Builds the direct process invocation for `ladon --root <root> console --open <path>` without
+/// shell wrapping so Windows `cmd.exe` metacharacters (`&`, `^`, `%`) in paths are never parsed;
+/// on Windows, sets `CREATE_NEW_CONSOLE` (`0x0000_0010`) so a fresh console window opens (`WP18`).
+pub fn build_document_task_console_command(
+    exe: &Path,
+    root: &Path,
+    path: &Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--root")
+        .arg(root)
+        .arg("console")
+        .arg("--open")
+        .arg(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    cmd
 }
 
 /// The real external effects.
@@ -317,6 +348,12 @@ impl Host for SystemHost {
 
     fn run_isolated_host(&self, path: &Path) -> Result<ShellResult> {
         shell::run_isolated_host(path)
+    }
+
+    fn open_document_task_console(&self, root: &Path, path: &Path) -> Result<()> {
+        let exe = std::env::current_exe()?;
+        build_document_task_console_command(&exe, root, path).spawn()?;
+        Ok(())
     }
 }
 
@@ -599,6 +636,18 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
                 serde_json::to_string_pretty(&FileSpace::from_files(&files))?
             );
         }
+        Command::Hermes(args) => {
+            let code = hermes::run_hermes_cmd(engine, &args).await?;
+            if code != 0 {
+                return Err(Reported { code }.into());
+            }
+        }
+        Command::Console(args) => {
+            let code = console::run_console_entry(engine, &args).await?;
+            if code != 0 {
+                return Err(Reported { code }.into());
+            }
+        }
         Command::Init
         | Command::ShellMenu { .. }
         | Command::ShellHostInternal { .. }
@@ -634,10 +683,7 @@ async fn shell_host_internal<H: Host>(host: &H, root: &Path, file: &Path) -> Res
             println!("Use: ladon --root <workspace> history <file> (GUI pane is planned)");
             Ok(())
         }
-        Ok(ShellResult::DocumentTask) => {
-            println!("Open LADON Document Task editor (GUI integration planned)");
-            Ok(())
-        }
+        Ok(ShellResult::DocumentTask) => host.open_document_task_console(root, &path),
         Ok(ShellResult::OpenExplorer) => host.open_in_explorer(&path),
         Err(err) => {
             eprintln!("{err:#}");
@@ -872,6 +918,7 @@ mod tests {
         shell_spawns: Mutex<usize>,
         shell: Option<fn() -> Result<ShellResult>>,
         explorer: Mutex<Vec<PathBuf>>,
+        doc_task_consoles: Mutex<Vec<(PathBuf, PathBuf)>>,
     }
 
     struct FakeWatch(VecDeque<notify::Result<notify::Event>>);
@@ -965,6 +1012,14 @@ mod tests {
                 Some(result) => result(),
                 None => bail!("shell host not scripted"),
             }
+        }
+
+        fn open_document_task_console(&self, root: &Path, path: &Path) -> Result<()> {
+            self.doc_task_consoles
+                .lock()
+                .unwrap()
+                .push((root.to_path_buf(), path.to_path_buf()));
+            Ok(())
         }
     }
 
@@ -1321,13 +1376,13 @@ mod tests {
         let file = dir.path().join("doc.md");
         fs::write(&file, "text\n").unwrap();
         let file_text = file.to_string_lossy().into_owned();
-        let cases: [(fn() -> Result<ShellResult>, usize); 4] = [
-            (|| Ok(ShellResult::ExecutedOrDismissed), 0),
-            (|| Ok(ShellResult::ViewHistory), 0),
-            (|| Ok(ShellResult::DocumentTask), 0),
-            (|| Ok(ShellResult::OpenExplorer), 1),
+        let cases: [(fn() -> Result<ShellResult>, usize, usize); 4] = [
+            (|| Ok(ShellResult::ExecutedOrDismissed), 0, 0),
+            (|| Ok(ShellResult::ViewHistory), 0, 0),
+            (|| Ok(ShellResult::DocumentTask), 0, 1),
+            (|| Ok(ShellResult::OpenExplorer), 1, 0),
         ];
-        for (result, explorer_calls) in cases {
+        for (result, explorer_calls, doc_console_calls) in cases {
             let host = FakeHost {
                 shell: Some(result),
                 ..Default::default()
@@ -1336,7 +1391,59 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(host.explorer.lock().unwrap().len(), explorer_calls);
+            assert_eq!(host.doc_task_consoles.lock().unwrap().len(), doc_console_calls);
         }
+    }
+
+    #[test]
+    fn tc995_document_task_argv_preserves_cmd_metacharacters() {
+        let exe = Path::new(r"C:\Program Files\LADON\ladon.exe");
+        let root = Path::new(r"D:\Work & ^%TEMP%\ws");
+        let file = Path::new(r"D:\Work & ^%TEMP%\ws\docs\合同 & ^%PATH% (1).md");
+        let cmd = build_document_task_console_command(exe, root, file);
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsStr::new("--root"),
+                root.as_os_str(),
+                std::ffi::OsStr::new("console"),
+                std::ffi::OsStr::new("--open"),
+                file.as_os_str(),
+            ]
+        );
+        // Verify the generated argv parses back cleanly through clap without mangling metacharacters.
+        let cli_args = std::iter::once("ladon".into())
+            .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+            .collect::<Vec<String>>();
+        let parsed = Cli::try_parse_from(cli_args).expect("clap parses discrete argv");
+        assert_eq!(parsed.root, root);
+        match parsed.cmd {
+            Command::Console(c) => assert_eq!(c.open.as_deref(), Some(file)),
+            _ => panic!("expected Command::Console"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tc996_windows_child_process_echoes_metacharacter_args_and_console_open() {
+        let special = r"docs\合同 & ^%TEMP% (1).md";
+        let out = std::process::Command::new("python")
+            .args([
+                "-c",
+                "import sys; print('|'.join(sys.argv[1:]))",
+                "--root",
+                r"D:\ws & ^%PATH%",
+                "console",
+                "--open",
+                special,
+            ])
+            .output()
+            .expect("spawn python child directly via CreateProcessW");
+        assert!(out.status.success());
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(line, format!(r"--root|D:\ws & ^%PATH%|console|--open|{special}"));
     }
 
     #[tokio::test]

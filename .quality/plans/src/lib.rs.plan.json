@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "source": "src/lib.rs",
-  "baseline_source_sha256": "75e0d88af0c97c9d440520597c136915c3b39f2ec0d82494b4a945162cbb2340",
+  "baseline_source_sha256": "80712885ba7c22b25c89b547420ac42e5a9dc2263ddb91ea650514cad5a44412",
   "prepared_branch": "fix/compile-errors",
   "technical_design": ".quality/docs/src/lib.rs.md",
   "test_design": ".quality/test-design/src/lib.rs.test.md",
-  "prepared_technical_design_sha256": "f2602d60cd4cd35fe19d7800d54335d697040149699dc9e868991c681bcb899b",
-  "prepared_test_design_sha256": "b11e031f5745f66a29a5013d5ae4b7af5f59013260bd0e47c96d26ec3c9443fe",
+  "prepared_technical_design_sha256": "6c33cf75a776b27770caa4870c9694107d576cc61122de6fed803d53223b099a",
+  "prepared_test_design_sha256": "2f32b474e634910d036ad122f845f013b9593253c98a577895e7e6b874dc3e4f",
   "prepared_related_design_sha256": {}
 }
