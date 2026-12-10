@@ -20,6 +20,23 @@ fn restore_staging_dir(root:&Path)->PathBuf{
     root.join(".ladon").join("restore")
 }
 
+/// Directory under `.ladon` that holds deterministic plan-commit staging and backup files.
+pub(crate) fn commit_staging_dir(root:&Path)->PathBuf{
+    root.join(".ladon").join("stage")
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta:&fs::Metadata)->bool{
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT:u32=0x0400;
+    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(meta:&fs::Metadata)->bool{
+    meta.file_type().is_symlink()
+}
+
 /// Ledger form of a relative caller path: backslashes become "/", and empty and "." components are dropped.
 pub fn normalise_relative(input:&str)->String{
     input.replace('\\',"/").split('/').filter(|part|!part.is_empty()&&*part!=".").collect::<Vec<_>>().join("/")
@@ -448,6 +465,253 @@ impl Engine {
                     bail!("restore capture failed ({:#}); an edit was written to {} during rollback and was left as it is{}",err,target.display(),backup_note);
                 }
                 if had_target{let _=fs::rename(&backup,&target);}
+                Err(err)
+            }
+        }
+    }
+}
+
+/// Hooks invoked at commit boundaries so integration tests can inject races or mid-flight stops.
+#[async_trait::async_trait]
+pub trait CommitHooks: Send + Sync {
+    async fn before_backup(&self, _target: &Path) -> Result<()> { Ok(()) }
+    async fn before_place(&self, _target: &Path) -> Result<()> { Ok(()) }
+    async fn before_capture(&self, _target: &Path) -> Result<()> { Ok(()) }
+    async fn before_rollback_removal(&self, _target: &Path) -> Result<()> { Ok(()) }
+}
+
+struct NoopCommitHooks;
+
+#[async_trait::async_trait]
+impl CommitHooks for NoopCommitHooks {}
+
+/// Sentinel error used by tests to simulate an abrupt process crash without running rollback.
+#[derive(Debug)]
+pub struct SimulatedCommitCrash(pub &'static str);
+
+impl std::fmt::Display for SimulatedCommitCrash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "simulated crash: {}", self.0)
+    }
+}
+
+impl std::error::Error for SimulatedCommitCrash {}
+
+pub(crate) fn digest_path(path: &Path) -> Result<String> {
+    digest_file(path)
+}
+
+pub(crate) fn place_file_without_replacing(src: &Path, dst: &Path) -> io::Result<()> {
+    place_without_replacing(src, dst)
+}
+
+fn check_stage_location(stage_dir: &Path, path: &Path, label: &str) -> Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow!("{label} path must sit inside .ladon/stage: {}", path.display()))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("{label} path has invalid file name"))?;
+    if name.contains('/') || name.contains('\\') || name == "." || name == ".." {
+        bail!("{label} file name is invalid: {name}");
+    }
+    if parent != stage_dir {
+        bail!("{label} must live in {}, got {}", stage_dir.display(), path.display());
+    }
+    Ok(())
+}
+
+impl Engine {
+    /// Normalises `relative_path`, verifies every component below `self.root` is free of symlinks
+    /// or Windows reparse points (junctions), and confirms the parent resolves inside `self.root`.
+    pub(crate) fn verify_commit_target(&self, relative_path: &str) -> Result<PathBuf> {
+        if relative_path.is_empty()
+            || relative_path.starts_with('/')
+            || relative_path.starts_with('\\')
+        {
+            bail!("commit target must be workspace-relative: {relative_path}");
+        }
+        for part in relative_path.split(['/', '\\']) {
+            if part == ".." || part.contains(':') {
+                bail!("commit target contains forbidden path segment: {relative_path}");
+            }
+            if part.eq_ignore_ascii_case(".ladon") || part.eq_ignore_ascii_case(".git") {
+                bail!("commit target inside internal folder is forbidden: {relative_path}");
+            }
+        }
+        let norm = normalise_relative(relative_path);
+        if norm.is_empty() {
+            bail!("commit target path is empty");
+        }
+        let mut current = self.root.clone();
+        for seg in norm.split('/') {
+            if seg.eq_ignore_ascii_case(".ladon") || seg.eq_ignore_ascii_case(".git") {
+                bail!("commit target inside internal folder is forbidden: {norm}");
+            }
+            current.push(seg);
+            let meta = fs::symlink_metadata(&current).with_context(|| {
+                format!("commit target component unavailable: {}", current.display())
+            })?;
+            if is_reparse_point(&meta) {
+                bail!(
+                    "commit target passes through a symlink or junction: {}",
+                    current.display()
+                );
+            }
+        }
+        let root_canon = self.root.canonicalize()?;
+        let parent_canon = current
+            .parent()
+            .ok_or_else(|| anyhow!("commit target has no parent directory"))?
+            .canonicalize()?;
+        if !parent_canon.starts_with(&root_canon) {
+            bail!("commit target escapes the workspace: {}", current.display());
+        }
+        Ok(current)
+    }
+
+    /// Writes `bytes` to `relative_path` through deterministic staging/backup paths when the live
+    /// file matches `expected_hash`, and records a ledger version via `capture`.
+    pub async fn commit_text(
+        &self,
+        relative_path: &str,
+        expected_hash: &str,
+        bytes: &[u8],
+        actor: &str,
+        reason: &str,
+        stage_path: &Path,
+        backup_path: &Path,
+    ) -> Result<CaptureResult> {
+        self.commit_text_with_hook(
+            relative_path,
+            expected_hash,
+            bytes,
+            actor,
+            reason,
+            stage_path,
+            backup_path,
+            &NoopCommitHooks,
+        )
+        .await
+    }
+
+    /// Testable variant of [`Engine::commit_text`] with deterministic hook points.
+    pub async fn commit_text_with_hook(
+        &self,
+        relative_path: &str,
+        expected_hash: &str,
+        bytes: &[u8],
+        actor: &str,
+        reason: &str,
+        stage_path: &Path,
+        backup_path: &Path,
+        hooks: &dyn CommitHooks,
+    ) -> Result<CaptureResult> {
+        let target = self.verify_commit_target(relative_path)?;
+        let stage_dir = commit_staging_dir(&self.root);
+        check_stage_location(&stage_dir, stage_path, "stage")?;
+        check_stage_location(&stage_dir, backup_path, "backup")?;
+        if digest_file(&target)? != expected_hash {
+            bail!(LIVE_CHANGED_MESSAGE);
+        }
+        fs::create_dir_all(&stage_dir)?;
+        if backup_path.exists() {
+            bail!("commit backup already exists at {}", backup_path.display());
+        }
+        fs::write(stage_path, bytes)?;
+        if let Err(err) = hooks.before_backup(&target).await {
+            if err.downcast_ref::<SimulatedCommitCrash>().is_none() {
+                let _ = fs::remove_file(stage_path);
+            }
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&target, backup_path) {
+            let _ = fs::remove_file(stage_path);
+            return Err(err.into());
+        }
+        let moved_intact = digest_file(backup_path)
+            .map(|h| h == expected_hash)
+            .unwrap_or(false);
+        if !moved_intact {
+            let _ = fs::remove_file(stage_path);
+            let _ = place_without_replacing(backup_path, &target);
+            let _ = fs::remove_file(backup_path);
+            bail!(LIVE_CHANGED_MESSAGE);
+        }
+        if let Err(err) = hooks.before_place(&target).await {
+            if err.downcast_ref::<SimulatedCommitCrash>().is_none() {
+                let _ = fs::remove_file(stage_path);
+                if place_without_replacing(backup_path, &target).is_ok() {
+                    let _ = fs::remove_file(backup_path);
+                }
+            }
+            return Err(err);
+        }
+        let placed = place_without_replacing(stage_path, &target);
+        let _ = fs::remove_file(stage_path);
+        if let Err(err) = placed {
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                bail!(
+                    "a file appeared at {} during commit; pre-commit bytes are at {}",
+                    target.display(),
+                    backup_path.display()
+                );
+            }
+            if place_without_replacing(backup_path, &target).is_ok() {
+                let _ = fs::remove_file(backup_path);
+            }
+            return Err(err.into());
+        }
+        let captured = match hooks.before_capture(&target).await {
+            Ok(()) => self.capture(&target, actor, reason).await,
+            Err(err) => Err(err),
+        };
+        match captured {
+            Ok(result) => {
+                let _ = fs::remove_file(backup_path);
+                Ok(result)
+            }
+            Err(err) => {
+                if err.downcast_ref::<SimulatedCommitCrash>().is_some() {
+                    return Err(err);
+                }
+                let expected_new = digest(bytes);
+                let aside = stage_path.with_extension("discard");
+                let moved_aside = fs::rename(&target, &aside).is_ok();
+                let aside_holds_new = moved_aside
+                    && digest_file(&aside)
+                        .map(|h| h == expected_new)
+                        .unwrap_or(false);
+                if !aside_holds_new {
+                    if moved_aside {
+                        fs::rename(&aside, &target).with_context(|| {
+                            format!(
+                                "live file changed during rollback and could not be restored; bytes at {}",
+                                aside.display()
+                            )
+                        })?;
+                    }
+                    bail!(
+                        "commit capture failed ({:#}); live file at {} was preserved; pre-commit bytes are at {}",
+                        err,
+                        target.display(),
+                        backup_path.display()
+                    );
+                }
+                let _ = hooks.before_rollback_removal(&target).await;
+                let _ = fs::remove_file(&aside);
+                if target.exists() {
+                    bail!(
+                        "commit capture failed ({:#}); a live edit at {} was preserved; pre-commit bytes are at {}",
+                        err,
+                        target.display(),
+                        backup_path.display()
+                    );
+                }
+                if place_without_replacing(backup_path, &target).is_ok() {
+                    let _ = fs::remove_file(backup_path);
+                }
                 Err(err)
             }
         }

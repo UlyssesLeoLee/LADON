@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "src/doctask_plan.rs",
+  "baseline_source_sha256": "ea14bbd5553492f450edf50f80ce49738b951cf0d69025dd4e1f72a92df891f0",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/src/doctask_plan.rs.md",
+  "test_design": ".quality/test-design/src/doctask_plan.rs.test.md",
+  "prepared_technical_design_sha256": "aa5d622cbc255d84e0f4178373b363221957166567a6f78e88f409a8cc088099",
+  "prepared_test_design_sha256": "8f0111e7ef24fcfe92bbe10c9fa65938f07b45bc53bd97a622355a3702cfa0d3",
+  "prepared_related_design_sha256": {}
+}

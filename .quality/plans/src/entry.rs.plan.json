@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "source": "src/entry.rs",
-  "baseline_source_sha256": "3ebb3405cbc0209acd1e522842f3d9c1dde5c52407dd41a5be546332771f2c68",
+  "baseline_source_sha256": "8aaf2c510069f394d75265ef9aace4bfe98b57d3e32108b0b5bdc45c006ff114",
   "prepared_branch": "fix/compile-errors",
   "technical_design": ".quality/docs/src/entry.rs.md",
   "test_design": ".quality/test-design/src/entry.rs.test.md",
-  "prepared_technical_design_sha256": "8096f6a0b8d6726432f69cefa99258cc57c8c6bb258e38b4ab70311bed0a79a4",
-  "prepared_test_design_sha256": "bd4dae131c701aff54301d693be39b3bfeb3df6c3e202995b335b63c8f671850",
+  "prepared_technical_design_sha256": "93e78860f91b3d6506a66868e683681446dec59b34a32a010466fe1000ddeb7e",
+  "prepared_test_design_sha256": "2053a89d557689c6be98b563c2be46f7a6837643e9f2d57ba673f8bc40794903",
   "prepared_related_design_sha256": {}
 }

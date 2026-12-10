@@ -1,0 +1,18 @@
+[project]
+name = "mixed-python"
+version = "0.1.0"
+description = "Python component of mixed-language project"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.5",
+    "fastapi>=0.104",
+    "uvicorn>=0.24",
+]
+
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[tool.ruff]
+line-length = 100
