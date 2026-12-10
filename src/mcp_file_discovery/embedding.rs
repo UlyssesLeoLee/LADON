@@ -1,10 +1,14 @@
 use super::config::{EmbeddingConfig, EmbeddingProviderType, PoolingStrategy};
 use anyhow::{Context, Result};
-use ndarray::{Array2, s};
-use ort::{inputs, Session, SessionBuilder, GraphOptimizationLevel};
+use ndarray::Array2;
+use ort::{
+    inputs,
+    session::Session,
+    session::builder::{GraphOptimizationLevel, SessionBuilder},
+    value::TensorRef,
+};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::Arc;
 use tokenizers::Tokenizer;
 
@@ -133,12 +137,12 @@ impl EmbeddingProvider for LocalOnnxEmbeddingProvider {
             attention_mask_flat,
         )?;
 
-        let input_ids_value = ort::Value::from_array(self.session.allocator(), &input_ids_array)?;
-        let attention_mask_value = ort::Value::from_array(self.session.allocator(), &attention_mask_array)?;
+        let input_ids_tensor = TensorRef::from_array_view(&input_ids_array)?;
+        let attention_mask_tensor = TensorRef::from_array_view(&attention_mask_array)?;
 
-        let outputs = self.session.run(vec![
-            ("input_ids".into(), input_ids_value),
-            ("attention_mask".into(), attention_mask_value),
+        let outputs = self.session.run(inputs![
+            "input_ids" => input_ids_tensor,
+            "attention_mask" => attention_mask_tensor,
         ])?;
 
         let token_embeddings_value = outputs.get("last_hidden_state").context("last_hidden_state output not found")?;

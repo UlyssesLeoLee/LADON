@@ -111,7 +111,7 @@ impl A2AGateway {
         let socket = socket;
         let peers = self.peers.clone();
         let local_peer_id = self.local_peer_id.clone();
-        let _config = self.config.clone();
+        let config = self.config.clone();
 
         tokio::spawn(async move {
             let mut buf = [0u8; 65536];
