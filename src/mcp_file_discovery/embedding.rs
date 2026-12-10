@@ -1,7 +1,7 @@
 use super::config::{EmbeddingConfig, EmbeddingProviderType, PoolingStrategy};
 use anyhow::{Context, Result};
 use ndarray::{Array2, s};
-use ort::{inputs, Session, SessionBuilder, GraphOptimizationLevel};
+use ort::{inputs, session::Session, session::builder::SessionBuilder, session::builder::GraphOptimizationLevel};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::path::Path;

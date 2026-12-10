@@ -2,7 +2,7 @@ use super::config::{RerankerConfig, RerankerProviderType};
 use super::search::SearchResult;
 use anyhow::{Context, Result};
 use ndarray::{Array2, Axis, s};
-use ort::{inputs, session::Session, session::SessionBuilder, session::GraphOptimizationLevel};
+use ort::{inputs, session::Session, session::builder::SessionBuilder, session::builder::GraphOptimizationLevel};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::path::Path;

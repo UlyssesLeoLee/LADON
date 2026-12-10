@@ -10,6 +10,10 @@ description = "Event-driven file history and governance kernel for LADON"
 name = "ladon"
 path = "src/main.rs"
 
+[features]
+default = []
+test-system = []
+
 [dependencies]
 anyhow = "1"
 aes-gcm = "0.10"
