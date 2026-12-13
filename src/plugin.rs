@@ -520,10 +520,14 @@ impl PluginRuntime {
             kind_ptr: i32, kind_len: i32, reason_ptr: i32, reason_len: i32,
             payload_ptr: i32, payload_len: i32| -> i32
         {
-            let ctx = caller.data();
-            let audit_store = match &ctx.audit_store {
-                Some(s) => s.clone(),
-                None => return -1,
+            // Extract needed data from context before borrowing caller mutably
+            let (audit_store, plugin_id, session_id) = {
+                let ctx = caller.data();
+                let audit_store = match &ctx.audit_store {
+                    Some(s) => s.clone(),
+                    None => return -1,
+                };
+                (audit_store, ctx.plugin_id.clone(), ctx.session_id.clone())
             };
             let memory = match caller.get_export("memory") {
                 Some(Extern::Memory(m)) => m,
@@ -540,8 +544,6 @@ impl PluginRuntime {
             let payload: serde_json::Value = match serde_json::from_slice(&payload_buf) { Ok(p) => p, Err(_) => return -1 };
 
             // Spawn async task to write audit log
-            let plugin_id = ctx.plugin_id.clone();
-            let session_id = ctx.session_id.clone();
             let actor = format!("plugin:{}", plugin_id);
             tokio::spawn(async move {
                 let audit_kind = match kind.as_str() {
@@ -918,7 +920,7 @@ mod tests {
         assert!(caps.contains(&Capability::FsContentRead));
         assert!(caps.contains(&Capability::NoteWrite));
         assert!(caps.contains(&Capability::PluginStorage));
-        assert_eq!(caps.len(), 20); // All defined capabilities
+        assert_eq!(caps.len(), 21); // All defined capabilities
     }
 
     #[test]
