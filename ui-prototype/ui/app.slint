@@ -12,6 +12,8 @@ export struct FileItem {
     size-text: string,
     modified-text: string,
     status-text: string,
+    icon: image,
+    has-icon: bool,
 }
 
 export struct VersionItem {
@@ -963,6 +965,27 @@ export component AppWindow inherits Window {
                                         padding-left: 14px;
                                         padding-right: 14px;
                                         spacing: 8px;
+                                        Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            Image {
+                                                visible: item.has-icon;
+                                                width: 18px;
+                                                height: 18px;
+                                                source: item.icon;
+                                                image-fit: contain;
+                                            }
+                                            Text {
+                                                visible: !item.has-icon;
+                                                width: 18px;
+                                                height: 18px;
+                                                text: item.is-folder ? "▸" : "·";
+                                                font-size: 13px;
+                                                color: item.is-folder ? Palette.accent : Palette.muted;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                         Text {
                                             text: item.name;
                                             font-weight: item.is-folder ? 600 : 400;

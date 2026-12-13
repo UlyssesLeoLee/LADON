@@ -12,7 +12,7 @@ use crate::doctask_model::{
     EvidenceRecord, EvidenceResult, EvidenceSource, GuardInput, Handle, LinkKind, Operation,
     PlanFields, PlanRecord, PlanStatus, Principal, ProposalState, Risk, SchedTask, Schedule,
     TargetKind, TaskState, Transition, Visibility, MAX_AGENT_DEPENDENCIES, MAX_LINK_LABEL_CHARS,
-    MAX_REASON_CHARS, MAX_VERIFY_SUMMARY_CHARS,
+    MAX_QUOTE_CHARS, MAX_REASON_CHARS, MAX_VERIFY_SUMMARY_CHARS,
 };
 use crate::doctask_outline;
 use crate::doctask_reconcile::reconcile_decision;
@@ -835,7 +835,41 @@ impl<'a> DocFlow<'a> {
         let Ok(bytes) = std::fs::read(&path) else {
             return Ok(true);
         };
-        Ok(sha256_hex(&bytes) != plan.expected_hash)
+        if sha256_hex(&bytes) != plan.expected_hash {
+            return Ok(true);
+        }
+        let Ok(cas) = self
+            .engine
+            .load_version(&plan.expected_version_id, None)
+            .await
+        else {
+            return Ok(true);
+        };
+        Ok(sha256_hex(&cas) != plan.expected_hash)
+    }
+
+    /// Commits T11 and returns `E_STALE_PLAN` when the latest submitted edit plan is already stale.
+    pub async fn expire_stale_plan(&self, handle: &str) -> Result<()> {
+        authorize(self.caller.principal, Operation::Approve)?;
+        let snap = self.snapshot().await?;
+        let task = self.find_task(&snap, handle).await?;
+        require_adopted(&task)?;
+        let from = expect_from(&task, &[TaskState::Approval], Principal::Human)?;
+        let transition = lookup_transition(from, TaskState::Working, Principal::Human)?;
+        let latest = latest_plan(&snap.plans, &task.id).cloned();
+        let stale = self.plan_is_stale(latest.as_ref()).await?;
+        let mut guard = self.base_guard(&snap, &task);
+        guard.subject_hash_matches = true;
+        guard.plan_stale = stale;
+        if let Err(err) = check_guards(transition, &guard) {
+            if err.code == ErrorCode::StalePlan {
+                if let Some(plan) = latest.as_ref() {
+                    self.supersede_stale(&task, plan).await?;
+                }
+                return Err(err.into());
+            }
+        }
+        Ok(())
     }
 
     /// The version number of the task's baseline.
@@ -905,7 +939,18 @@ impl<'a> DocFlow<'a> {
     }
 
     /// Submits a plan for the task (T2). A repeat of the latest submitted plan returns it.
+    /// Submits a plan and moves `analysis -> approval` (`T2`), with `reads_json = "[]"`.
     pub async fn submit_plan(&self, handle: &str, spec: &PlanSpec) -> Result<PlanRef> {
+        self.submit_plan_with_reads(handle, spec, "[]").await
+    }
+
+    /// Submits a plan with resolved `reads_json` metadata and moves `analysis -> approval` (`T2`).
+    pub async fn submit_plan_with_reads(
+        &self,
+        handle: &str,
+        spec: &PlanSpec,
+        reads_json: &str,
+    ) -> Result<PlanRef> {
         self.require_person()?;
         authorize(self.caller.principal, Operation::SubmitPlan)?;
         self.check_agent_rate().await?;
@@ -993,6 +1038,7 @@ impl<'a> DocFlow<'a> {
                     ("target_file_id", text(&body.target_file_id)),
                     ("target_section", text(&body.target_section)),
                     ("new_text", text(&body.new_text)),
+                    ("reads_json", text(reads_json)),
                     ("expected_version_id", text(&body.expected_version_id)),
                     ("expected_hash", text(&body.expected_hash)),
                     ("result_hash", text(&body.result_hash)),
@@ -1439,6 +1485,7 @@ impl<'a> DocFlow<'a> {
 
     /// Accepts the work (T6). The evidence rule of design 4.5 must hold, or a written waiver must
     /// be given. `expected_subject_hash` is the evidence hash shown to the owner.
+    /// Closes a task after verification (`T6`). Human only.
     pub async fn close(
         &self,
         handle: &str,
@@ -1446,7 +1493,23 @@ impl<'a> DocFlow<'a> {
         accept_agent: &[String],
         waive: Option<&str>,
     ) -> Result<Step> {
+        self.close_with_comment(handle, expected_subject_hash, accept_agent, waive, None)
+            .await
+    }
+
+    /// Closes a task after verification (`T6`), optionally recording an approval `comment`.
+    pub async fn close_with_comment(
+        &self,
+        handle: &str,
+        expected_subject_hash: &str,
+        accept_agent: &[String],
+        waive: Option<&str>,
+        comment: Option<&str>,
+    ) -> Result<Step> {
         authorize(self.caller.principal, Operation::Close)?;
+        if let Some(c) = comment {
+            validate_text("comment", c, 0, MAX_REASON_CHARS)?;
+        }
         let snap = self.snapshot().await?;
         let task = self.find_task(&snap, handle).await?;
         require_adopted(&task)?;
@@ -1491,6 +1554,21 @@ impl<'a> DocFlow<'a> {
         check_guards(transition, &guard)?;
         let approval_id = new_id();
         let created = now();
+        let approval_comment = comment
+            .filter(|c| !c.trim().is_empty())
+            .or(waive)
+            .unwrap_or("");
+        let mut approval_payload = json!({
+            "approval_id": approval_id,
+            "kind": ApprovalKind::Result.as_str(),
+            "decision": ApprovalDecision::Approved.as_str(),
+            "subject_hash": expected_subject_hash,
+            "accepted_agent_evidence": accept_agent,
+            "evidence_waived": waive.is_some(),
+        });
+        if comment.is_some_and(|c| !c.trim().is_empty()) {
+            approval_payload["comment"] = json!(approval_comment);
+        }
         let approval_event = self.event(
             &task,
             Fact {
@@ -1500,14 +1578,7 @@ impl<'a> DocFlow<'a> {
                 from: "",
                 to: "",
             },
-            json!({
-                "approval_id": approval_id,
-                "kind": ApprovalKind::Result.as_str(),
-                "decision": ApprovalDecision::Approved.as_str(),
-                "subject_hash": expected_subject_hash,
-                "accepted_agent_evidence": accept_agent,
-                "evidence_waived": waive.is_some(),
-            }),
+            approval_payload,
         );
         let transition_event = self.event(
             &task,
@@ -1535,7 +1606,7 @@ impl<'a> DocFlow<'a> {
                 ("plan_id", text(&plan_id)),
                 ("subject_hash", text(expected_subject_hash)),
                 ("base_version_id", text(&task.base_version_id)),
-                ("comment", text(waive.unwrap_or(""))),
+                ("comment", text(approval_comment)),
                 ("event_id", text(&approval_event.id)),
                 ("created_at", text(&created)),
             ],
@@ -2176,6 +2247,7 @@ impl<'a> DocFlow<'a> {
 
     /// Adds a piece of evidence to a working or verifying task. A version row takes its hash from
     /// the ledger and must lie above the baseline.
+    /// Adds reported or ledger evidence to a task in `working` or `verification`.
     pub async fn add_evidence(
         &self,
         handle: &str,
@@ -2184,8 +2256,25 @@ impl<'a> DocFlow<'a> {
         summary: &str,
         version_id: Option<&str>,
     ) -> Result<Step> {
+        self.add_evidence_with_ref(handle, kind, result, summary, version_id, None)
+            .await
+    }
+
+    /// Adds evidence to a task, optionally recording an external `reference` string.
+    pub async fn add_evidence_with_ref(
+        &self,
+        handle: &str,
+        kind: &str,
+        result: &str,
+        summary: &str,
+        version_id: Option<&str>,
+        reference: Option<&str>,
+    ) -> Result<Step> {
         self.require_person()?;
         self.check_agent_rate().await?;
+        if let Some(r) = reference {
+            validate_text("ref", r, 0, MAX_QUOTE_CHARS)?;
+        }
         let snap = self.snapshot().await?;
         let task = self.find_task(&snap, handle).await?;
         require_adopted(&task)?;
@@ -2262,7 +2351,7 @@ impl<'a> DocFlow<'a> {
                 ("kind", text(evidence_kind.as_str())),
                 ("result", text(evidence_result.as_str())),
                 ("source", text(source.as_str())),
-                ("ref", text("")),
+                ("ref", text(reference.unwrap_or(""))),
                 ("version_id", text(&version_ref)),
                 ("content_hash", text(&content_hash)),
                 ("summary", text(summary)),
@@ -2529,6 +2618,19 @@ impl<'a> DocFlow<'a> {
                 None,
                 None,
                 &format!("file {file_id} version {version_id} has {count} active baselines"),
+            ));
+        }
+        for (evidence_id, task_id, version_id, ledger_event_id) in
+            self.ds.unanchored_commits().await?
+        {
+            findings.push(finding(
+                "COMMIT_UNANCHORED",
+                true,
+                names.get(task_id.as_str()).cloned(),
+                None,
+                &format!(
+                    "commit evidence {evidence_id} references missing version {version_id} or ledger event {ledger_event_id}"
+                ),
             ));
         }
         for task in &snap.tasks {

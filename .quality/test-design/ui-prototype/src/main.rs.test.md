@@ -2,13 +2,13 @@
 
 Source: `ui-prototype/src/main.rs`
 
-Source-SHA256: `5640d75856a0eb3e67ba7d5c1aa241ab0cac0b2a60efca532b99cfefcc681b68`
+Source-SHA256: `e6d684ff93e9112122f14404177f4d28de4962ca2436efb3f3492a5c3feb7700`
 
 ## Test Strategy
 
 `main.rs` contains no workspace logic. The replies it applies come from the kernel handler, whose cases are in `ui-prototype/tests/it_slice_a.rs` (TC-620 to TC-653). The labels, status texts, availability texts, section texts and diff totals it shows come from `ui-prototype/src/model.rs` (TC-601 to TC-615). The build lanes are TC-600.
 
-The window is checked by twenty-nine manual system tests (TC-700 to TC-728, ST-GUI-01 to ST-GUI-29) on Windows 11 with `ladon-gui.exe` built by `cargo build --release --bin ladon-gui`. Each step is performed by hand, and each case names its checkpoints, where a screenshot is taken. A case passes when every expectation at every checkpoint is met. A case fails when any expectation is not met. Slint callbacks have no automated test in this release.
+The window is checked by manual system tests (TC-700 to TC-728, ST-GUI-01 to ST-GUI-29, and WP20 file/EXE icon check ST-089) on Windows 11 with `ladon-gui.exe` built by `cargo build --release --bin ladon-gui`. Unit tests for file-type icons live in `ui-prototype/src/fileicon.rs` (`TC-1004`–`TC-1008`), and packaged PE `RT_GROUP_ICON`/`RT_ICON` checks run in `packaging/windows/Build-Package.ps1`. Each manual step is performed by hand, and each case names its checkpoints, where a screenshot is taken. A case passes when every expectation at every checkpoint is met. A case fails when any expectation is not met. Slint callbacks have no automated test in this release.
 
 Each window case names, in its Input / Setup cell, the kernel and model tests whose behaviour it depends on, using the exact identifiers. Kernel identifiers are `ui-prototype/tests/it_slice_a.rs::it_6xx_...` and model identifiers are `ui-prototype/src/model.rs::ut_6xx_...`.
 
