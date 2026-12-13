@@ -20,6 +20,7 @@ aes-gcm = "0.10"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+getrandom = { version = "0.2", features = ["js"] }
 glob = "0.3"
 hex = "0.4"
 hnsw_rs = "0.3"
@@ -38,10 +39,12 @@ serde_json = "1"
 sha2 = "0.10"
 tokenizers = { version = "0.19", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync"] }
+toml = "0.8"
 turso = { version = "=0.8.3", default-features = false, features = ["mimalloc"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"
+wasmtime = { version = "25", features = ["parallel-compilation"] }
 zstd = "0.13"
 
 similar = "2"

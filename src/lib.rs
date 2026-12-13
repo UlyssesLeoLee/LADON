@@ -24,6 +24,11 @@ pub mod cloud_journal;
 pub mod ui_layout;
 pub mod emergence;
 
+// ULYS-331: REQ-042~046 implementations
+pub mod audit;
+pub mod i18n;
+pub mod plugin;
+
 // Document-task pure model: states, transitions, errors, hashes, limits, scheduling.
 pub mod doctask_model;
 

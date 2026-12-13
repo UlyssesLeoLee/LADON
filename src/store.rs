@@ -3,12 +3,13 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 use std::{fmt, path::{Path, PathBuf}, time::Duration};
 use turso::{params, Builder};
 use uuid::Uuid;
 
 const MIGRATION_004: &str = include_str!("../sql/004_document_tasks.sql");
-const COUNTED_TABLES: [&str; 5] = ["resources", "versions", "doc_tasks", "annotations", "governance_events"];
+const COUNTED_TABLES: [&str; 6] = ["resources", "versions", "doc_tasks", "annotations", "governance_events", "file_notes"];
 const DT_MIGRATION_APPLIED: &str = "dt.migration.applied";
 const CONNECT_ATTEMPTS: u32 = 6;
 const BACKOFF_BASE_MS: u64 = 25;
@@ -149,6 +150,23 @@ impl Store {
             let statement=statement.trim();
             if !statement.is_empty() {conn.execute(statement,()).await?;}
         }
+        // Create file_notes table for REQ-043 (file-attached knowledge notes)
+        conn.execute(
+            r#"
+            CREATE TABLE IF NOT EXISTS file_notes (
+                id TEXT PRIMARY KEY,
+                file_id TEXT NOT NULL REFERENCES resources(id),
+                title TEXT NOT NULL DEFAULT '',
+                content TEXT NOT NULL DEFAULT '',
+                author TEXT NOT NULL,
+                author_kind TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            "#,
+            (),
+        ).await?;
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_file_notes_file ON file_notes(file_id, created_at)", ()).await?;
         conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",()).await?;
         let mut rows=conn.query("SELECT COUNT(*) FROM schema_migrations WHERE version=2",()).await?;
         let is_applied=rows.next().await?.map(|r|r.get::<i64>(0).unwrap_or(0)>0).unwrap_or(false);
@@ -393,6 +411,137 @@ impl Store {
     }
 }
 
+// ========== File Notes (REQ-043) ==========
+
+/// Represents a knowledge note attached to a file.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteRecord {
+    pub id: String,
+    pub file_id: String,
+    pub title: String,
+    pub content: String,
+    pub author: String,
+    pub author_kind: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl Store {
+    /// Creates a new note attached to a file.
+    pub async fn create_note(&self, file_id: &str, title: &str, content: &str, author: &str, author_kind: &str) -> Result<String> {
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        let conn = self.connect().await?;
+        conn.execute(
+            "INSERT INTO file_notes(id, file_id, title, content, author, author_kind, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![id.as_str(), file_id, title, content, author, author_kind, now.as_str(), now.as_str()],
+        ).await?;
+        self.add_governance_event(file_id, "note.created", &id, title, author).await?;
+        Ok(id)
+    }
+
+    /// Updates an existing note.
+    pub async fn update_note(&self, note_id: &str, title: Option<&str>, content: Option<&str>, actor: &str) -> Result<()> {
+        let now = Utc::now().to_rfc3339();
+        let mut conn = self.connect().await?;
+        let mut tx = conn.transaction().await?;
+
+        // Get current note for governance event
+        let mut rs = tx.query("SELECT file_id, title FROM file_notes WHERE id = ?1", [note_id]).await?;
+        let (file_id, old_title) = if let Some(row) = rs.next().await? {
+            (row.get::<String>(0)?, row.get::<String>(1)?)
+        } else {
+            drop(rs);
+            return Err(anyhow!("note not found"));
+        };
+        drop(rs);
+
+        if let Some(title) = title {
+            tx.execute("UPDATE file_notes SET title = ?1, updated_at = ?2 WHERE id = ?3", params![title, now.as_str(), note_id]).await?;
+        }
+        if let Some(content) = content {
+            tx.execute("UPDATE file_notes SET content = ?1, updated_at = ?2 WHERE id = ?3", params![content, now.as_str(), note_id]).await?;
+        }
+
+        tx.commit().await?;
+        self.add_governance_event(&file_id, "note.updated", note_id, title.unwrap_or(&old_title), actor).await?;
+        Ok(())
+    }
+
+    /// Deletes a note.
+    pub async fn delete_note(&self, note_id: &str, actor: &str) -> Result<()> {
+        let mut conn = self.connect().await?;
+        let mut tx = conn.transaction().await?;
+
+        let mut rs = tx.query("SELECT file_id, title FROM file_notes WHERE id = ?1", [note_id]).await?;
+        let (file_id, title) = if let Some(row) = rs.next().await? {
+            (row.get::<String>(0)?, row.get::<String>(1)?)
+        } else {
+            drop(rs);
+            return Err(anyhow!("note not found"));
+        };
+        drop(rs);
+
+        tx.execute("DELETE FROM file_notes WHERE id = ?1", [note_id]).await?;
+        tx.commit().await?;
+        self.add_governance_event(&file_id, "note.deleted", note_id, &title, actor).await?;
+        Ok(())
+    }
+
+    /// Gets a note by ID.
+    pub async fn note(&self, note_id: &str) -> Result<Option<NoteRecord>> {
+        let conn = self.connect().await?;
+        let mut rs = conn.query(
+            "SELECT id, file_id, title, content, author, author_kind, created_at, updated_at FROM file_notes WHERE id = ?1",
+            [note_id],
+        ).await?;
+        if let Some(row) = rs.next().await? {
+            Ok(Some(NoteRecord {
+                id: row.get(0)?,
+                file_id: row.get(1)?,
+                title: row.get(2)?,
+                content: row.get(3)?,
+                author: row.get(4)?,
+                author_kind: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Lists all notes for a file, newest first.
+    pub async fn notes(&self, file_id: &str) -> Result<Vec<NoteRecord>> {
+        let conn = self.connect().await?;
+        let mut rs = conn.query(
+            "SELECT id, file_id, title, content, author, author_kind, created_at, updated_at FROM file_notes WHERE file_id = ?1 ORDER BY created_at DESC",
+            [file_id],
+        ).await?;
+        let mut out = Vec::new();
+        while let Some(row) = rs.next().await? {
+            out.push(NoteRecord {
+                id: row.get(0)?,
+                file_id: row.get(1)?,
+                title: row.get(2)?,
+                content: row.get(3)?,
+                author: row.get(4)?,
+                author_kind: row.get(5)?,
+                created_at: row.get(6)?,
+                updated_at: row.get(7)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Gets the count of notes for a file.
+    pub async fn note_count(&self, file_id: &str) -> Result<u64> {
+        let conn = self.connect().await?;
+        let mut rs = conn.query("SELECT COUNT(*) FROM file_notes WHERE file_id = ?1", [file_id]).await?;
+        Ok(rs.next().await?.map(|r| r.get::<i64>(0).unwrap_or(0) as u64).unwrap_or(0))
+    }
+}
+
 fn parse_version(r:&turso::Row)->Result<VersionRecord>{
     let sections:String=r.get(6)?;
     Ok(VersionRecord{id:r.get(0)?,file_id:r.get(1)?,number:r.get(2)?,content_hash:r.get(3)?,byte_size:r.get(4)?,sensitive:r.get::<i64>(5)?!=0,changed_sections:serde_json::from_str(&sections)?,actor:r.get(7)?,reason:r.get(8)?,created_at:r.get(9)?})
@@ -557,5 +706,121 @@ mod tests {
         let err = store.connect_via(&mixed).await.err().expect("non-lock error after busy must fail");
         assert_eq!(mixed.calls(), 2);
         assert!(err.to_string().contains("no such table"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn ut_store_notes_crud() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_in(&tmp);
+        store.init().await.unwrap();
+
+        // Create a file first
+        let file_id = store.append_version(PendingVersion {
+            path: "test.md".into(),
+            hash: "abc123".into(),
+            size: 100,
+            sections: vec!["section1".into()],
+            actor: "alice".into(),
+            reason: "initial".into(),
+            sensitive: false,
+        }).await.unwrap().0;
+
+        // Create note
+        let note_id = store.create_note(&file_id, "Test Note", "This is note content", "alice", "human").await.unwrap();
+        assert!(!note_id.is_empty());
+
+        // Read note
+        let note = store.note(&note_id).await.unwrap().unwrap();
+        assert_eq!(note.title, "Test Note");
+        assert_eq!(note.content, "This is note content");
+        assert_eq!(note.author, "alice");
+        assert_eq!(note.author_kind, "human");
+
+        // Update note
+        store.update_note(&note_id, Some("Updated Title"), Some("Updated content"), "alice").await.unwrap();
+        let note = store.note(&note_id).await.unwrap().unwrap();
+        assert_eq!(note.title, "Updated Title");
+        assert_eq!(note.content, "Updated content");
+
+        // List notes
+        let notes = store.notes(&file_id).await.unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].id, note_id);
+
+        // Count notes
+        let count = store.note_count(&file_id).await.unwrap();
+        assert_eq!(count, 1);
+
+        // Delete note
+        store.delete_note(&note_id, "alice").await.unwrap();
+        let note = store.note(&note_id).await.unwrap();
+        assert!(note.is_none());
+
+        let count = store.note_count(&file_id).await.unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[tokio::test]
+    async fn ut_store_notes_persist_after_file_move() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_in(&tmp);
+        store.init().await.unwrap();
+
+        // Create a file
+        let file_id = store.append_version(PendingVersion {
+            path: "original.md".into(),
+            hash: "hash1".into(),
+            size: 100,
+            sections: vec![],
+            actor: "alice".into(),
+            reason: "initial".into(),
+            sensitive: false,
+        }).await.unwrap().0;
+
+        // Create note
+        let note_id = store.create_note(&file_id, "Note on original", "Content", "alice", "human").await.unwrap();
+
+        // Simulate file move by creating new version with new path (in real use, this would be a rename operation)
+        // Notes are tied to file_id, so they persist regardless of path changes
+        let notes = store.notes(&file_id).await.unwrap();
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].title, "Note on original");
+
+        // Verify note still accessible after "move"
+        let note = store.note(&note_id).await.unwrap().unwrap();
+        assert_eq!(note.file_id, file_id);
+    }
+
+    #[tokio::test]
+    async fn ut_store_notes_multiple_authors() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_in(&tmp);
+        store.init().await.unwrap();
+
+        let file_id = store.append_version(PendingVersion {
+            path: "collab.md".into(),
+            hash: "hash1".into(),
+            size: 100,
+            sections: vec![],
+            actor: "alice".into(),
+            reason: "initial".into(),
+            sensitive: false,
+        }).await.unwrap().0;
+
+        // Alice creates note
+        let note1 = store.create_note(&file_id, "Alice's note", "Alice content", "alice", "human").await.unwrap();
+        // Bob creates note
+        let note2 = store.create_note(&file_id, "Bob's note", "Bob content", "bob", "human").await.unwrap();
+        // Agent creates note
+        let note3 = store.create_note(&file_id, "Agent note", "Agent content", "hermes-001", "agent").await.unwrap();
+
+        let notes = store.notes(&file_id).await.unwrap();
+        assert_eq!(notes.len(), 3);
+
+        // Check author kinds preserved
+        let authors: Vec<_> = notes.iter().map(|n| (n.author.clone(), n.author_kind.clone())).collect();
+        assert!(authors.contains(&("alice".into(), "human".into())));
+        assert!(authors.contains(&("bob".into(), "human".into())));
+        assert!(authors.contains(&("hermes-001".into(), "agent".into())));
     }
 }

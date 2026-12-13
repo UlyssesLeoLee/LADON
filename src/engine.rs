@@ -2,7 +2,7 @@ use crate::{archive::{CasStore,assert_under_workspace},crypto::{digest,load_arch
 use anyhow::{anyhow,bail,Context,Result};
 use chrono::Utc;
 use sha2::{Digest,Sha256};
-use std::{collections::HashSet,fs,io::{self,Read},path::{Path,PathBuf},sync::{Mutex,RwLock,atomic::{AtomicBool,AtomicUsize,Ordering}},time::{Duration,Instant}};
+use std::{collections::{HashMap, HashSet},fs,io::{self,Read},path::{Path,PathBuf},sync::{Mutex,RwLock,atomic::{AtomicBool,AtomicUsize,Ordering}},time::{Duration,Instant}};
 
 const MAX_STRUCTURED_DIFF_BYTES:usize=8*1024*1024;
 const MAX_ARCHIVE_IN_MEMORY:usize=128*1024*1024;
