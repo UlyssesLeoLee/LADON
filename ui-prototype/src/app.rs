@@ -3,6 +3,7 @@
 //! This is the only module of the window that calls the kernel. It requires the
 //! `kernel` feature. Every command yields exactly one reply.
 
+use anyhow::anyhow;
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
 use std::io;
@@ -124,6 +125,12 @@ pub enum Command {
     ArchiveVersion { version_id: String, target: ArchiveTarget },
     /// Restores one version over its file. `target` is the archive to read cold content from.
     RestoreVersion { version_id: String, target: Option<ArchiveTarget> },
+    /// Creates the root .LADONignore file from the built-in template.
+    CreateLadonIgnore,
+    /// Checks whether the root .LADONignore file exists.
+    DetectLadonIgnore,
+    /// Tests a path against the current .LADONignore rules.
+    TestLadonIgnore { relative_path: String },
 }
 
 /// Why a text diff is not shown.
@@ -180,6 +187,12 @@ pub enum Reply {
     Restored { relative_path: String, version_no: i64 },
     /// Reply to `LoadSettings` and `SetNasFolder`.
     Settings { nas_folder: Option<String>, google_token_set: bool },
+    /// Reply to `CreateLadonIgnore`.
+    LadonIgnoreCreated { path: String },
+    /// Reply to `DetectLadonIgnore`.
+    LadonIgnoreDetected { exists: bool, path: String },
+    /// Reply to `TestLadonIgnore`.
+    LadonIgnoreTested { excluded: bool, path: String },
     Failed { kind: FailKind, message: String, detail: Option<String> },
 }
 
@@ -253,6 +266,9 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         Command::SetNasFolder { path } => set_nas_folder(&path),
         Command::ArchiveVersion { version_id, target } => archive_version(state, &version_id, &target).await,
         Command::RestoreVersion { version_id, target } => restore_version(state, &version_id, target.as_ref()).await,
+        Command::CreateLadonIgnore => create_ladon_ignore(state).await,
+        Command::DetectLadonIgnore => detect_ladon_ignore(state).await,
+        Command::TestLadonIgnore { relative_path } => test_ladon_ignore(state, &relative_path).await,
     }
 }
 
@@ -1313,6 +1329,58 @@ async fn load_diff(state: &State, older_id: &str, newer_id: &str) -> Reply {
         newer_version_id: newer_id.to_string(),
         diff,
     }
+}
+
+/// Creates the root .LADONignore file from the built-in template.
+async fn create_ladon_ignore(state: &mut State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let rule_path = engine.root.join(RULE_FILE);
+    if rule_path.exists() {
+        return Reply::LadonIgnoreCreated { path: display_path(&rule_path) };
+    }
+    let template = include_str!("../../config/examples/.LADONignore");
+    match fs::write(&rule_path, template) {
+        Ok(()) => Reply::LadonIgnoreCreated { path: display_path(&rule_path) },
+        Err(_) => failed(FailKind::Kernel, MSG_RULE_PARSE_FAILED),
+    }
+}
+
+/// Checks whether the root .LADONignore file exists.
+async fn detect_ladon_ignore(state: &mut State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let rule_path = engine.root.join(RULE_FILE);
+    let exists = rule_path.exists();
+    Reply::LadonIgnoreDetected { exists, path: display_path(&rule_path) }
+}
+
+/// Tests a path against the current .LADONignore rules.
+async fn test_ladon_ignore(state: &mut State, relative_path: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative_path) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    if relative.is_empty() {
+        return Reply::LadonIgnoreTested { excluded: false, path: relative_path.to_string() };
+    }
+    let path = match workspace_path(&engine.root, &relative) {
+        Ok(path) => path,
+        Err(_) => return invalid_path(),
+    };
+    let excluded = engine.policy.read()
+        .map_err(|_| anyhow::anyhow!("policy lock poisoned"))
+        .and_then(|policy| policy.with(|p| p.excluded(&path)))
+        .unwrap_or(false);
+    Reply::LadonIgnoreTested { excluded, path: relative_path.to_string() }
 }
 
 #[cfg(all(test, windows))]
