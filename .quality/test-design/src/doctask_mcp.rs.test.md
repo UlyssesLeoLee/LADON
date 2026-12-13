@@ -2,7 +2,7 @@
 
 Source: `src/doctask_mcp.rs`
 
-Source-SHA256: `6f780cce040c42406090f890c96f7c0f5dd8a873a0f9e6b94918cd7948bc93ab`
+Source-SHA256: `1ce486b54d3f1abbf54cf7c8a05bdc2ac12cc25ee9794059469d6b5a76c43e04`
 
 ## Test Strategy
 

@@ -1,0 +1,10 @@
+[package]
+name = "mixed-cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+mixed-core = { path = "../core" }
+clap = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }

@@ -31,8 +31,8 @@ use std::task::{Context, Poll};
 use std::time::Instant;
 use turso::Value as SqlValue;
 
-/// Number of tools this module delivers; `doc_plan_submit` is added by WP14.
-pub const TOOL_COUNT: usize = 13;
+/// Number of tools this module delivers.
+pub const TOOL_COUNT: usize = 14;
 
 /// Names of the delivered tools, in the order of `tools/list`.
 pub const TOOL_NAMES: [&str; TOOL_COUNT] = [
@@ -49,6 +49,7 @@ pub const TOOL_NAMES: [&str; TOOL_COUNT] = [
     "doc_task_transition",
     "doc_evidence_add",
     "doc_link_add",
+    "doc_plan_submit",
 ];
 
 /// Tools that carry `annotations.readOnlyHint = true`.
@@ -351,6 +352,58 @@ fn fields_of(tool: &str) -> Vec<Field> {
                 "Hermes 会话标识，仅作记录。",
             ),
         ],
+        "doc_plan_submit" => vec![
+            text("task", 1, 20, true, "任务号，如 T-12。"),
+            text("summary", 1, 500, true, "方案摘要。"),
+            text("rationale", 0, 4000, false, "分析依据与理由。"),
+            text("impact", 0, 2000, false, "对其他条款或文件的影响评估。"),
+            field(
+                "risk",
+                Kind::Choice(&["low", "medium", "high"]),
+                false,
+                "风险等级，默认 medium。",
+            ),
+            field(
+                "options",
+                Kind::TextList {
+                    max_items: 5,
+                    item_max: 500,
+                },
+                false,
+                "备选方案文本数组。",
+            ),
+            field(
+                "edit_kind",
+                Kind::Choice(&["replace_section", "insert_after_section"]),
+                false,
+                "编辑类型，缺省则为只分析方案。",
+            ),
+            text("edit_file_ref", 1, 200, false, "要编辑的目标文件编号或路径。"),
+            text("edit_section", 1, 200, false, "要编辑或在其后插入的条款键。"),
+            text(
+                "edit_text",
+                0,
+                crate::doctask_model::MAX_NEW_TEXT_BYTES,
+                false,
+                "替换或插入的新文本。",
+            ),
+            field(
+                "read_refs",
+                Kind::TextList {
+                    max_items: crate::doctask_model::MAX_READ_REFS,
+                    item_max: 200,
+                },
+                false,
+                "方案提交前已读取的参考文件列表。",
+            ),
+            text(
+                "hermes_session",
+                0,
+                64,
+                false,
+                "Hermes 会话标识，仅作记录。",
+            ),
+        ],
         _ => Vec::new(),
     }
 }
@@ -371,6 +424,7 @@ fn description_of(tool: &str) -> &'static str {
         "doc_task_transition" => "推进任务的分析、工作与验证阶段。",
         "doc_evidence_add" => "为任务添加证据，证据不会使任务完成。",
         "doc_link_add" => "为任务添加文件、提交或网址关联。",
+        "doc_plan_submit" => "提交任务的分析与方案（可含一处章节编辑），任务进入待批准。",
         _ => "",
     }
 }
@@ -804,7 +858,8 @@ async fn svc<'a>(engine: &'a Engine, launch: &str) -> Result<DocTaskService<'a>>
 }
 
 async fn flow<'a>(engine: &'a Engine, launch: &str) -> Result<DocFlow<'a>> {
-    DocFlow::attach(engine, caller(launch)).await
+    let attached = DocFlow::attach(engine, caller(launch)).await?;
+    Ok(attached.with_edit_support(Box::new(crate::doctask_plan::DocEditSupport::new(engine))))
 }
 
 fn not_found() -> anyhow::Error {
@@ -1355,6 +1410,7 @@ async fn trace_get(cx: &mut Ctx<'_>, args: &Map<String, Value>) -> Result<Payloa
     let ds = DocStore::new(cx.engine.store.clone());
     let all_links = ds.links().await?;
     let all_evidence = ds.evidence().await?;
+    let all_plans = ds.plan_details().await?;
     let gate = EngineGate::new(cx.engine);
     let mut traces = Vec::new();
     for target in &targets {
@@ -1399,11 +1455,38 @@ async fn trace_get(cx: &mut Ctx<'_>, args: &Map<String, Value>) -> Result<Payloa
                 })
             })
             .collect();
+        let mut commits = Vec::new();
+        for detail in all_plans.iter().filter(|p| {
+            p.record.task_id == target.id
+                && p.record.status == crate::doctask_model::PlanStatus::Applied
+                && !p.applied_version_id.is_empty()
+        }) {
+            let file_ok = match cx
+                .engine
+                .store
+                .file_by_id(&detail.record.target_file_id)
+                .await?
+            {
+                Some(file) => gate.file_allowed(&file).await,
+                None => false,
+            };
+            if !file_ok {
+                hidden += 1;
+                continue;
+            }
+            commits.push(json!({
+                "plan_no": detail.record.plan_no,
+                "version_id": detail.applied_version_id,
+                "prev_version_id": detail.record.expected_version_id,
+                "rollback_hint": format!("prev {}", detail.record.expected_version_id),
+            }));
+        }
         traces.push(json!({
             "task": target.handle,
             "status": target.status,
             "links": links,
             "evidence": evidence,
+            "commits": commits,
         }));
     }
     let (traces, cut) = fit_list(traces, LIST_BUDGET);
@@ -1671,8 +1754,80 @@ async fn execute(cx: &mut Ctx<'_>, tool: &str, args: &Map<String, Value>) -> Res
         "doc_task_transition" => task_transition(cx, args).await,
         "doc_evidence_add" => evidence_add(cx, args).await,
         "doc_link_add" => link_add(cx, args).await,
+        "doc_plan_submit" => plan_submit(cx, args).await,
         _ => Err(invalid_arg("未知工具", "按 tools/list 的名称调用").into()),
     }
+}
+
+async fn plan_submit(cx: &mut Ctx<'_>, args: &Map<String, Value>) -> Result<Payload> {
+    let ek = opt_str(args, "edit_kind");
+    let ef = opt_str(args, "edit_file_ref");
+    let es = opt_str(args, "edit_section");
+    let et = opt_str(args, "edit_text");
+    let any_edit = ek.is_some() || ef.is_some() || es.is_some() || et.is_some();
+    let all_edit = ek.is_some() && ef.is_some() && es.is_some() && et.is_some();
+    if any_edit && !all_edit {
+        return Err(invalid_arg(
+            "编辑参数不完整：edit_kind、edit_file_ref、edit_section 与 edit_text 必须同时给出或同时省略",
+            "补全全部编辑字段或省略后重试",
+        )
+        .into());
+    }
+    let edit = if all_edit {
+        let new_text = et.unwrap_or("");
+        if new_text.len() > crate::doctask_model::MAX_NEW_TEXT_BYTES {
+            return Err(invalid_arg("edit_text 超过 262144 字节限制", "缩短新文本后重试").into());
+        }
+        Some(crate::doctask_flow::EditSpec {
+            file_ref: ef.unwrap_or("").to_string(),
+            section: es.unwrap_or("").to_string(),
+            kind: ek.unwrap_or("").to_string(),
+            new_text: new_text.to_string(),
+        })
+    } else {
+        None
+    };
+
+    let service = svc(cx.engine, cx.launch).await?;
+    let card = service.show_task(req_str(args, "task")).await?;
+    let handle = card.task.handle;
+    let mut read_records = Vec::new();
+    for item in str_list(args, "read_refs") {
+        let file = service.resolve_file(&item).await?;
+        let ver = select_version(cx.engine, &file.id, None).await?;
+        read_records.push(json!({
+            "file_id": file.id,
+            "path": file.relative_path,
+            "version_id": ver.id,
+            "version_no": ver.number,
+        }));
+    }
+    let reads_json = serde_json::to_string(&read_records).unwrap_or_else(|_| "[]".to_string());
+
+    let flow = flow(cx.engine, cx.launch).await?;
+    let spec = crate::doctask_flow::PlanSpec {
+        summary: req_str(args, "summary").to_string(),
+        rationale: opt_str(args, "rationale").unwrap_or("").to_string(),
+        impact: opt_str(args, "impact").unwrap_or("").to_string(),
+        risk: opt_str(args, "risk").unwrap_or("").to_string(),
+        options: str_list(args, "options"),
+        edit,
+    };
+    let submitted = flow
+        .submit_plan_with_reads(&handle, &spec, &reads_json)
+        .await?;
+    Ok(done(
+        json!({
+            "id": submitted.id,
+            "plan_no": submitted.plan_no,
+            "plan_hash": submitted.plan_hash,
+            "task_status": "approval",
+            "needs_human": true,
+            "existing": submitted.existing,
+        }),
+        format!("已为 {handle} 提交方案 P-{}", submitted.plan_no),
+        format!("请所有者退出 Hermes 回到 LADON 控制台，执行 审批 {handle}"),
+    ))
 }
 
 /// The tool host of one `mcp-serve` process.
@@ -1832,7 +1987,7 @@ mod tests {
     }
 
     fn tc950_tool_list_snapshot() {
-        assert_eq!(TOOL_COUNT, 13);
+        assert_eq!(TOOL_COUNT, 14);
         let tools = tool_descriptors();
         assert_eq!(tools.len(), TOOL_COUNT);
         let names: Vec<&str> = tools
