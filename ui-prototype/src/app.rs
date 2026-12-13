@@ -1372,14 +1372,8 @@ async fn test_ladon_ignore(state: &mut State, relative_path: &str) -> Reply {
     if relative.is_empty() {
         return Reply::LadonIgnoreTested { excluded: false, path: relative_path.to_string() };
     }
-    let path = match workspace_path(&engine.root, &relative) {
-        Ok(path) => path,
-        Err(_) => return invalid_path(),
-    };
-    let excluded = engine.policy.read()
-        .map_err(|_| anyhow::anyhow!("policy lock poisoned"))
-        .and_then(|policy| policy.with(|p| p.excluded(&path)))
-        .unwrap_or(false);
+    let path = ladon_explorer::engine::workspace_path(&engine.root, &relative);
+    let excluded = engine.test_path_excluded(&path).unwrap_or(false);
     Reply::LadonIgnoreTested { excluded, path: relative_path.to_string() }
 }
 

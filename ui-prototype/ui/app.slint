@@ -278,6 +278,12 @@ export component AppWindow inherits Window {
     in-out property <[TreeItem]> tree-items: [];
     in-out property <int> tree-selected: -1;
 
+    // LADONignore test result state
+    in-out property <bool> ladon-ignore-test-visible: false;
+    in-out property <string> ladon-ignore-test-result: "";
+    in-out property <string> ladon-ignore-local-history: "本地历史：允许";
+    in-out property <string> ladon-ignore-ai-embedding: "AI 嵌入：禁止";
+
     callback enter-folder(string);
     callback tree-toggle(int);
     callback tree-open(int);
@@ -299,6 +305,9 @@ export component AppWindow inherits Window {
     callback refresh-folder();
     callback open-drive(string);
     callback show-this-pc();
+    callback create-ladon-ignore();
+    callback detect-ladon-ignore();
+    callback test-ladon-ignore(string);
 
     // View state that only the window itself uses.
     property <int> section: 0;
@@ -1408,6 +1417,11 @@ export component AppWindow inherits Window {
                             spacing: 6px;
                             Text { text: ".LADONignore · 敏感资源保护"; font-size: 15px; font-weight: 600; color: Palette.text; }
                             Text { text: "列出的路径不会被发送到外部存储或 AI；本地历史仍然保留。"; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Btn { label: "创建规则文件"; clicked => { root.create-ladon-ignore(); } }
+                                Btn { label: "检测规则文件"; clicked => { root.detect-ladon-ignore(); } }
+                            }
                             Rectangle {
                                 vertical-stretch: 1;
                                 background: Palette.chip;
@@ -1444,19 +1458,20 @@ export component AppWindow inherits Window {
                                 border-width: 1px;
                                 border-color: Palette.line;
                                 background: Palette.bg;
-                                Text { x: 10px; height: 100%; text: "product-brief-client-data.xlsx"; font-size: 12px; color: Palette.text; vertical-alignment: center; }
+                                test-input := TextInput { x: 10px; height: 100%; text: "product-brief-client-data.xlsx"; font-size: 12px; color: Palette.text; vertical-alignment: center; }
                             }
-                            Rectangle {
-                                height: 52px;
-                                border-radius: 8px;
-                                background: Palette.removed-bg;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Btn { label: "测试路径"; clicked => { root.test-ladon-ignore(test-input.text); } }
+                            }
+                            Rectangle { height: 52px; border-radius: 8px; background: Palette.removed-bg; visible: root.ladon-ignore-test-visible;
                                 VerticalLayout {
                                     padding: 10px;
-                                    Text { text: "已阻止 · 外部传输"; font-size: 12px; font-weight: 600; color: Palette.removed-text; }
+                                    Text { text: root.ladon-ignore-test-result; font-size: 12px; font-weight: 600; color: Palette.removed-text; }
                                 }
                             }
-                            Text { text: "本地历史：允许"; font-size: 12px; color: Palette.state-text; }
-                            Text { text: "AI 嵌入：禁止"; font-size: 12px; color: Palette.state-text; }
+                            Text { text: root.ladon-ignore-local-history; font-size: 12px; color: Palette.state-text; }
+                            Text { text: root.ladon-ignore-ai-embedding; font-size: 12px; color: Palette.state-text; }
                             Rectangle { vertical-stretch: 1; }
                             Btn { label: "查看被阻止文件"; disabled: true; }
                         }

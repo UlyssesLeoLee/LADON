@@ -2,7 +2,7 @@ use crate::{archive::{CasStore,assert_under_workspace},crypto::{digest,load_arch
 use anyhow::{anyhow,bail,Context,Result};
 use chrono::Utc;
 use sha2::{Digest,Sha256};
-use std::{collections::HashSet,fs,io::{self,Read},path::{Path,PathBuf},sync::{Mutex,RwLock,atomic::{AtomicBool,AtomicUsize,Ordering}},time::{Duration,Instant}};
+use std::{collections::{HashMap, HashSet},fs,io::{self,Read},path::{Path,PathBuf},sync::{Mutex,RwLock,atomic::{AtomicBool,AtomicUsize,Ordering}},time::{Duration,Instant}};
 
 const MAX_STRUCTURED_DIFF_BYTES:usize=8*1024*1024;
 const MAX_ARCHIVE_IN_MEMORY:usize=128*1024*1024;
@@ -10,7 +10,7 @@ const LIVE_CHANGED_MESSAGE:&str="live file changed outside ledger; scan before r
 
 /// Joins a ledger path (always "/"-separated) onto the workspace root one component at a time,
 /// so that rule matching sees the same components as it does for absolute paths.
-fn workspace_path(root:&Path,relative:&str)->PathBuf{
+pub fn workspace_path(root:&Path,relative:&str)->PathBuf{
     relative.split('/').fold(root.to_path_buf(),|path,part|path.join(part))
 }
 
@@ -289,6 +289,17 @@ impl Engine {
     /// Number of rule-set traversals that `refresh_policy_if_stale` has started since the engine was opened.
     pub fn rule_traversals(&self)->usize{
         self.rule_traversals.load(Ordering::SeqCst)
+    }
+    /// Tests a path against the current .LADONignore rules without the async tracking logic.
+    /// Returns true if the path is excluded by the rules, false if allowed.
+    /// Returns an error if the rules are not usable.
+    pub fn test_path_excluded(&self, relative: &Path) -> Result<bool> {
+        self.refresh_policy_if_stale()?;
+        if !self.policy_valid.load(Ordering::SeqCst) {
+            anyhow::bail!("policy not usable");
+        }
+        self.policy.read().map_err(|_| anyhow!("policy lock poisoned"))?
+            .with(|policy| policy.excluded(relative))
     }
     /// True when the rule set in force is valid and has loaded. Every remote decision starts with this check.
     fn rules_usable(&self)->Result<bool>{

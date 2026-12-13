@@ -185,7 +185,7 @@ fn wire_callbacks(window: &AppWindow) {
 
     window.on_archive_version({
         let weak = weak.clone();
-        move |index, target| with_window(&weak, |ui| archive_version(ui, index, &target))
+        move |index, target| with_window(&weak, |ui| archive_version(ui, index, target.as_str()))
     });
 
     window.on_restore_version({
@@ -254,6 +254,21 @@ fn wire_callbacks(window: &AppWindow) {
     window.on_close_about({
         let weak = weak.clone();
         move || with_window(&weak, |ui| ui.set_about_visible(false))
+    });
+
+    window.on_create_ladon_ignore({
+        let weak = weak.clone();
+        move || { with_window(&weak, |ui| { send_command(ui, app::Command::CreateLadonIgnore); }); }
+    });
+
+    window.on_detect_ladon_ignore({
+        let weak = weak.clone();
+        move || { with_window(&weak, |ui| { send_command(ui, app::Command::DetectLadonIgnore); }); }
+    });
+
+    window.on_test_ladon_ignore({
+        let weak = weak.clone();
+        move |path| { with_window(&weak, |ui| { send_command(ui, app::Command::TestLadonIgnore { relative_path: path.to_string() }); }); }
     });
 }
 
@@ -377,6 +392,24 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
         app::Reply::Settings { nas_folder, google_token_set } => {
             ui.set_nas_folder(nas_folder.unwrap_or_default().into());
             ui.set_google_token_set(google_token_set);
+        }
+        app::Reply::LadonIgnoreCreated { path } => {
+            set_status(ui, &format!("已创建规则文件: {path}"), false);
+        }
+        app::Reply::LadonIgnoreDetected { exists, path } => {
+            if exists {
+                set_status(ui, &format!("检测到规则文件: {path}"), false);
+            } else {
+                set_status(ui, &format!("未找到规则文件: {path}"), false);
+            }
+        }
+        app::Reply::LadonIgnoreTested { excluded, path } => {
+            ui.set_ladon_ignore_test_visible(true);
+            ui.set_ladon_ignore_test_result(if excluded { "已阻止 · 外部传输".into() } else { "允许 · 外部传输".into() });
+            ui.set_ladon_ignore_local_history("本地历史：允许".into());
+            ui.set_ladon_ignore_ai_embedding(if excluded { "AI 嵌入：禁止".into() } else { "AI 嵌入：允许".into() });
+            let status_msg = if excluded { format!("测试结果: {path} 被规则排除") } else { format!("测试结果: {path} 允许外部传输") };
+            set_status(ui, &status_msg, excluded);
         }
         app::Reply::Failed { message, .. } => set_status(ui, &message, true),
         app::Reply::Drives { drives } => {
