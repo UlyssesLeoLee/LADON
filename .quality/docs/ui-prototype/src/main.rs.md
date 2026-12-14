@@ -2,7 +2,7 @@
 
 Source: `ui-prototype/src/main.rs`
 
-Source-SHA256: `5640d75856a0eb3e67ba7d5c1aa241ab0cac0b2a60efca532b99cfefcc681b68`
+Source-SHA256: `e6d684ff93e9112122f14404177f4d28de4962ca2436efb3f3492a5c3feb7700`
 
 ## Responsibility
 
@@ -17,7 +17,7 @@ The window offers browsing, recording of a regular file (the first version of an
 - `slint` 1.19 (optional, enabled by feature `gui`): `slint::slint!`, `ComponentHandle`, `slint::Weak` with `upgrade_in_event_loop`, `ModelRc`, `VecModel` and `slint::PlatformError`.
 - `std`: `cell::RefCell` for the thread-local state and `panic::set_hook`.
 - The markup file `ui/app.slint`, resolved by the macro relative to the crate directory `ui-prototype/`. The markup imports `Button`, `LineEdit`, `ScrollView`, `ListView` and `AboutSlint` from `std-widgets.slint` and uses the built-in `MenuBar`, `Menu`, `MenuItem`, `FocusScope` and `TouchArea` elements.
-- `main.rs` does not depend on the kernel crate directly. Every workspace operation goes through `app`.
+- `ladon_ui_prototype::fileicon`: `IconCache` and `IconPixels`, cached on the UI thread via thread-local `ICON_CACHE` (`row_slint_icon`) and converted through `slint::SharedPixelBuffer::<slint::Rgba8Pixel>` into `(slint::Image, bool)` inside `file_item`.
 
 ## Build Configuration
 
@@ -144,7 +144,7 @@ A drive root such as `C:\` is a workspace root in the same way as a folder. `Ope
 ### Palette and structs (`ui/app.slint`)
 
 - `export global Palette` (light only): background `#f4f5f0`, surface `#ffffff`, border `#dde2d6`, accent `#4f6b55`, text `#1f2a22`, muted `#58634f`, selected row `#e6eee2`, added background `#e3f1e5`, added text `#1d5a2c`, removed background `#f7e4e0`, removed text `#8a2b1f`, danger `#a33a2b`, overlay `#1f2a2280`.
-- `export struct FileItem { name, relative-path, is-folder, is-link, tracked, can-record, size-text, modified-text, status-text }`.
+- `export struct FileItem { name, relative-path, is-folder, is-link, tracked, can-record, size-text, modified-text, status-text, icon, has-icon }`.
 - `export struct DriveItem { path, label, status-text }`.
 - `export struct VersionItem { label, time-text, actor, reason, size-text, sections-text, hash-short, availability-text, sensitive, local, current, can-compare }`.
 - `export struct DiffItem { kind: int, old-no: string, new-no: string, text: string }`, where `kind` is 0 for context, 1 for added, 2 for removed and 3 for a gap.
@@ -227,12 +227,12 @@ Every `Text` element sets its `color` explicitly.
 - Recording and initialising cannot be cancelled. Closing the window during them leaves at most an unreferenced content object or a partly created `.ladon` directory; no ledger entry is written without its version record.
 - Only Simplified Chinese messages exist (NFR-015 is not met in this release).
 - Files that carry the Windows reparse-point attribute, such as cloud placeholders, are listed as links and cannot be recorded.
-- The window never reads an archive key or token and never archives, restores or scans.
+- File-type icons in the file list (`fileicon`) reflect the OS-registered handler of each extension without per-executable `.exe`/`.ico`/`.lnk` embedded resource reads from workspace disk files.
 - The window runs without a console, so text written to standard error is not shown. Every user-visible result appears in the window itself.
 - The file list refreshes by polling every two seconds while it is shown (a `Timer` in `app.slint`). A file added to or removed from the open folder appears within about two seconds, and a change made and undone within one interval may not appear. Owner: window. Planned change: directory change notifications from the kernel.
-- The This PC page shows no capacity and no drive type.
-- Workspaces are opened and initialised only from drive roots on the This PC page. A folder that is not a drive root cannot be initialised from the window.
-- Double-clicking a file does nothing; the window has no open-file action.
+- The This PC page shows no capacity metrics beyond `model::capacity_text` and no drive type.
+- Workspaces are opened and initialised from drive roots on the This PC page and from the folder tree.
+- Double-clicking an untracked or tracked file row opens it with the OS associated application (`OpenFile`), rather than recording versions on double-click.
 - The folder tree does not follow changes made in Explorer until its parent is collapsed and expanded again. It does not follow the folder shown in the list either.
 
 ## Change Notes

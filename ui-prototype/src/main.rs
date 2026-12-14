@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use ladon_ui_prototype::{app, model};
+use ladon_ui_prototype::{app, fileicon, model};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 slint::slint! {
@@ -797,7 +797,29 @@ fn can_record(row: &model::BrowseRow) -> bool {
     !row.is_directory && !row.is_link && (row.tracked || row.status_text == UNTRACKED_STATUS)
 }
 
+thread_local! {
+    static ICON_CACHE: RefCell<fileicon::IconCache> = RefCell::new(fileicon::IconCache::new());
+}
+
+fn row_slint_icon(row: &model::BrowseRow) -> (slint::Image, bool) {
+    ICON_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        match cache.get_or_fetch(&row.name, row.is_directory) {
+            Some(px) => {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    &px.rgba,
+                    px.width,
+                    px.height,
+                );
+                (slint::Image::from_rgba8(buf), true)
+            }
+            None => (slint::Image::default(), false),
+        }
+    })
+}
+
 fn file_item(row: &model::BrowseRow) -> FileItem {
+    let (icon, has_icon) = row_slint_icon(row);
     FileItem {
         name: row.name.as_str().into(),
         relative_path: row.relative_path.as_str().into(),
@@ -808,6 +830,8 @@ fn file_item(row: &model::BrowseRow) -> FileItem {
         size_text: row.size_text.as_str().into(),
         modified_text: row.modified_text.as_str().into(),
         status_text: row.status_text.as_str().into(),
+        icon,
+        has_icon,
     }
 }
 

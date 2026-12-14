@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "ui-prototype/src/fileicon.rs",
+  "baseline_source_sha256": "db431ac9348ba3d1667dd091d1e2d7ce597643a7df24762c3b92c6b9ec41f997",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/ui-prototype/src/fileicon.rs.md",
+  "test_design": ".quality/test-design/ui-prototype/src/fileicon.rs.test.md",
+  "prepared_technical_design_sha256": "7e4f83b46f45a050065b8654f485b919af9a933624fb9e5e41938c24bb47297b",
+  "prepared_test_design_sha256": "29ac5f23562c362821f354315743431914b51c98057d4d392d21dfaaba5b6342",
+  "prepared_related_design_sha256": {}
+}

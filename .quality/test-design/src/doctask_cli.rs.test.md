@@ -2,7 +2,7 @@
 
 Source: `src/doctask_cli.rs`
 
-Source-SHA256: `541cba47ebecec14188937567bde6fd71414dd63efd9eb23b15fae243949db23`
+Source-SHA256: `eaa3a0465c1ab3a126bbc6b52755f6510be4907d28063859346e9787611a7e1f`
 
 ## Test Strategy
 
@@ -70,3 +70,5 @@ Each test workspace is a `tempfile` directory with `Engine::init`. Each one runs
 | Case ID | Input / Setup | Expected Outcome | Test Location |
 | --- | --- | --- | --- |
 | TC-1048 | A workspace with `a.md` captured and a baseline, a note and a task on it; then `a.md` is added to the root rules after the capture, and `doc export report` runs without `--include-sensitive`, and again with it. | The first report does not mention `a.md`; the second report does. | tests/it_doctask_cli.rs::it_940_export_omits_a_file_excluded_after_capture |
+
+- `tc987_cli_registry_covers_every_subcommand_once`

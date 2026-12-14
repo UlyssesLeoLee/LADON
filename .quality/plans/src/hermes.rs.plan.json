@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "src/hermes.rs",
+  "baseline_source_sha256": "ffd43f56cde17f1f0e05a205ff4fab77da0a530d55c7d43261b7a80fea47f71a",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/src/hermes.rs.md",
+  "test_design": ".quality/test-design/src/hermes.rs.test.md",
+  "prepared_technical_design_sha256": "204348bbe91ea0985b7c72e781844c13e7aebfe1fc74f26bdb885e5c6285b6ad",
+  "prepared_test_design_sha256": "9f769f6e7fc4a48b71f32cfea4859edba0fd0b4d8f8ca1eb194016a2e1eacf28",
+  "prepared_related_design_sha256": {}
+}
