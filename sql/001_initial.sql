@@ -54,7 +54,10 @@ CREATE TABLE IF NOT EXISTS file_tags (
     tag TEXT NOT NULL,
     source TEXT NOT NULL,
     rule_version TEXT NOT NULL,
+    content_hash TEXT NOT NULL DEFAULT '',
+    locked INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(file_id,tag)
 );
 CREATE TABLE IF NOT EXISTS annotations (

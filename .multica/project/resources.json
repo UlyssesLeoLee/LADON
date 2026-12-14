@@ -1,0 +1,16 @@
+{
+  "project_id": "64218ac7-1629-4055-964b-386d3b2732c7",
+  "project_title": "LADON",
+  "resources": [
+    {
+      "id": "7155d688-3619-4662-84c7-b9720d3f1cd7",
+      "resource_type": "local_directory",
+      "resource_ref": {
+        "label": "LADON",
+        "daemon_id": "01a0905a-e0e9-7dbc-8ea4-7d96be5a572a",
+        "local_path": "D:\\LADON",
+        "execution_mode": "worktree"
+      }
+    }
+  ]
+}

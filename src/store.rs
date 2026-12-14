@@ -1,4 +1,4 @@
-use crate::{crypto::digest, model::{EventRecord, FileRecord, VersionRecord, StorageObject}};
+use crate::{crypto::digest, model::{EventRecord, FileRecord, VersionRecord, StorageObject}, tagging::{TagMeta, TagWithMeta}};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -338,9 +338,48 @@ impl Store {
         }
         tx.commit().await?;Ok(())
     }
+    /// Set tags with full metadata (for incremental tagging with human protection).
+    pub async fn set_tags_with_meta(&self, file_id: &str, tags: &[TagWithMeta], _source: &str, _rule_version: &str, _content_hash: &str) -> Result<()> {
+        let mut conn = self.connect().await?;
+        let tx = conn.transaction().await?;
+        let now = Utc::now().to_rfc3339();
+        for tag_meta in tags {
+            let clean = tag_meta.tag.trim();
+            if clean.is_empty() || clean.len() > 80 { continue; }
+            tx.execute(
+                "INSERT INTO file_tags(file_id,tag,source,rule_version,content_hash,locked,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8) ON CONFLICT(file_id,tag) DO UPDATE SET source=excluded.source,rule_version=excluded.rule_version,content_hash=excluded.content_hash,locked=excluded.locked,updated_at=excluded.updated_at",
+                params![file_id, clean, tag_meta.meta.source.as_str(), tag_meta.meta.rule_version.as_str(), tag_meta.meta.content_hash.as_str(), if tag_meta.meta.locked { 1i64 } else { 0i64 }, tag_meta.meta.created_at.as_str(), now.as_str()],
+            ).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
     pub async fn tags(&self,file_id:&str)->Result<Vec<String>>{
         let conn=self.connect().await?;let mut r=conn.query("SELECT tag FROM file_tags WHERE file_id=?1 ORDER BY tag",[file_id]).await?;
         let mut out=Vec::new();while let Some(row)=r.next().await?{out.push(row.get::<String>(0)?)}Ok(out)
+    }
+    /// Get tags with metadata for a file.
+    pub async fn tags_with_meta(&self, file_id: &str) -> Result<Vec<TagWithMeta>> {
+        let conn = self.connect().await?;
+        let mut rows = conn.query(
+            "SELECT tag, source, rule_version, content_hash, locked, created_at, updated_at FROM file_tags WHERE file_id = ?1 ORDER BY tag",
+            [file_id],
+        ).await?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next().await? {
+            out.push(TagWithMeta {
+                tag: row.get(0)?,
+                meta: TagMeta {
+                    source: row.get(1)?,
+                    rule_version: row.get(2)?,
+                    content_hash: row.get(3)?,
+                    locked: row.get::<i64>(4)? != 0,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                },
+            });
+        }
+        Ok(out)
     }
     pub async fn add_annotation(&self,file_id:&str,section:&str,vid:&str,text:&str)->Result<String>{
         let id=Uuid::new_v4().to_string();let now=Utc::now().to_rfc3339();let conn=self.connect().await?;

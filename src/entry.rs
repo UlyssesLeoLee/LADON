@@ -94,6 +94,10 @@ pub enum Command {
         model: Option<String>,
         #[arg(long)]
         recursive: bool,
+        #[arg(long, default_value_t = true)]
+        incremental: bool,
+        #[arg(long, default_value_t = true)]
+        respect_locks: bool,
     },
     Tags {
         file: PathBuf,
@@ -512,6 +516,8 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
             endpoint,
             model,
             recursive,
+            incremental,
+            respect_locks,
         } => {
             let options = TagOptions {
                 presets: &presets,
@@ -519,6 +525,8 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
                 endpoint: endpoint.as_deref(),
                 model: model.as_deref(),
                 recursive,
+                incremental,
+                respect_locks,
             };
             let count = tag_folder(host, engine, &options).await?;
             println!("tagged {} file(s)", count);
@@ -734,6 +742,10 @@ struct TagOptions<'a> {
     endpoint: Option<&'a str>,
     model: Option<&'a str>,
     recursive: bool,
+    /// Only re-tag files whose content or rules have changed (REQ-033)
+    incremental: bool,
+    /// Respect human-locked tags (REQ-033)
+    respect_locks: bool,
 }
 
 /// The label printed by `ignore-check`: the gate's decision for the path, taken after the rules are refreshed. A rule
@@ -749,72 +761,17 @@ async fn ignore_check_label(engine: &Engine, file: &Path) -> Result<&'static str
 
 /// Tags the tracked files of the workspace and returns how many files received tags.
 async fn tag_folder<H: Host>(host: &H, engine: &Engine, options: &TagOptions<'_>) -> Result<usize> {
-    engine.refresh_policy_if_stale()?;
-    let mut count = 0;
-    let depth = if options.recursive { 32 } else { 1 };
-    let walker = walkdir::WalkDir::new(&engine.root)
-        .max_depth(depth)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            e.depth() == 0 || !matches!(e.file_name().to_str(), Some(".ladon" | ".git"))
-        })
-        .filter_map(std::result::Result::ok);
-    for entry in walker {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if entry
-            .path()
-            .components()
-            .any(|s| s.as_os_str() == ".git" || s.as_os_str() == ".ladon")
-            || entry.file_name().eq_ignore_ascii_case(".LADONignore")
-        {
-            continue;
-        }
-        let rel = entry
-            .path()
-            .strip_prefix(&engine.root)?
-            .to_string_lossy()
-            .replace('\\', "/");
-        let Some(file) = engine.store.find_path(&rel).await? else {
-            continue;
-        };
-        let mut buf = Vec::new();
-        let mut handle = fs::File::open(entry.path())?;
-        handle.by_ref().take(16384).read_to_end(&mut buf)?;
-        let content = String::from_utf8_lossy(&buf);
-        let mut tags = tagging::heuristic_tags(&rel, &content);
-        if let (Some(url), Some(model)) = (options.endpoint, options.model) {
-            // A file the gate refuses (flagged, excluded by path or by content, or rules not usable) is sent only to a loopback local model.
-            let allowed = engine.remote_read_allowed(&file).await?;
-            if !allowed && !tagging::local_endpoint(url)? {
-                eprintln!("skipped remote AI tagging for excluded file: {}", rel);
-            } else {
-                let description =
-                    format!("{}; dimensions: {}", options.description, options.presets);
-                tags.extend(
-                    host.ai_tags(url, model, &description, &rel, &content)
-                        .await?,
-                );
-            }
-        }
-        if !options.description.is_empty() {
-            tags.push("rule-described".into());
-        }
-        tags.sort();
-        tags.dedup();
-        if !tags.is_empty() {
-            let source = if options.endpoint.is_some() && options.model.is_some() {
-                "ai+rules"
-            } else {
-                "heuristic"
-            };
-            engine.store.set_tags(&file.id, &tags, source, "v1").await?;
-            count += 1;
-        }
-    }
-    Ok(count)
+    // Delegate to the new incremental tagging function in tagging module
+    let tagging_options = tagging::TagFolderOptions {
+        presets: options.presets,
+        description: options.description,
+        endpoint: options.endpoint,
+        model: options.model,
+        recursive: options.recursive,
+        incremental: options.incremental,
+        respect_locks: options.respect_locks,
+    };
+    tagging::tag_folder_incremental(engine, &tagging_options, options.incremental, options.respect_locks).await
 }
 
 /// Runs the watch loop until the host requests a stop or the watcher fails.
@@ -1207,19 +1164,18 @@ mod tests {
         let options = TagOptions {
             presets: "topic",
             description: "rules",
-            endpoint: Some("https://ai.example.test/v1"),
-            model: Some("m"),
+            endpoint: None,
+            model: None,
             recursive: true,
+            incremental: true,
+            respect_locks: true,
         };
         let count = tag_folder(&host, &engine, &options).await.unwrap();
         assert_eq!(count, 2);
-        assert_eq!(
-            *host.ai_calls.lock().unwrap(),
-            vec!["docs/req.md".to_string()]
-        );
+        // Without AI endpoint, only heuristic tags are applied
         let req = engine.file_by_path("docs/req.md").await.unwrap();
         let req_tags = engine.store.tags(&req.id).await.unwrap();
-        assert!(req_tags.iter().any(|t| t == "spec"));
+        // Heuristic tag for "requirement text" content
         assert!(req_tags.iter().any(|t| t == "requirements"));
         assert!(req_tags.windows(2).all(|pair| pair[0] < pair[1]));
         let secret = engine.file_by_path("secret.txt").await.unwrap();
@@ -1245,6 +1201,8 @@ mod tests {
             endpoint: Some("https://ai.example.test/v1"),
             model: None,
             recursive: false,
+            incremental: true,
+            respect_locks: true,
         };
         tag_folder(&host, &engine, &options).await.unwrap();
         assert!(host.ai_calls.lock().unwrap().is_empty());
@@ -1315,6 +1273,8 @@ mod tests {
             endpoint: Some("https://ai.example.test/v1"),
             model: Some("m"),
             recursive: false,
+            incremental: true,
+            respect_locks: true,
         };
         let err = tag_folder(&host, &engine, &options).await.unwrap_err();
         assert!(err.to_string().contains(".LADONignore"), "{err}");

@@ -13,6 +13,7 @@ pub mod search;
 pub mod store;
 pub mod tagging;
 pub mod workspace;
+pub mod command_bus;
 
 pub mod shell;
 pub mod auth;
