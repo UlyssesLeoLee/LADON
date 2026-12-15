@@ -8,6 +8,7 @@ use crate::{
     engine::{normalise_relative, Engine},
     google_oauth,
     hermes,
+    importer,
     model::FileRecord,
     nema,
     policy::{self, is_root_rule_event, needs_full_scan},
@@ -176,6 +177,97 @@ pub enum Command {
     GoogleLogin,
     /// Removes the stored Google Drive sign-in.
     GoogleLogout,
+    /// Imports external history (Git or JSON) into LADON.
+    Import {
+        #[arg(long, value_enum, default_value = "git")]
+        source: ImportSource,
+        #[arg(long)]
+        repo_path: Option<PathBuf>,
+        #[arg(long)]
+        ref_name: Option<String>,
+        #[arg(long)]
+        max_commits: Option<usize>,
+        #[arg(long)]
+        json_file: Option<PathBuf>,
+    },
+    /// Exports LADON history to JSON.
+    Export {
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        include_content: bool,
+    },
+    /// Validates that a version can be recovered from local/remote storage.
+    ValidateRecovery {
+        version_id: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        destination: Option<PathBuf>,
+    },
+    /// Runs a fault drill to test recovery resilience.
+    FaultDrill {
+        version_id: String,
+        #[arg(long, value_enum)]
+        drill_type: FaultDrillTypeCli,
+        #[arg(long)]
+        provider: String,
+        #[arg(long)]
+        destination: Option<PathBuf>,
+    },
+    /// Migrates storage from one provider to another.
+    MigrateStorage {
+        #[arg(long)]
+        source_provider: String,
+        #[arg(long)]
+        source_destination: Option<PathBuf>,
+        #[arg(long)]
+        target_provider: String,
+        #[arg(long)]
+        target_destination: Option<PathBuf>,
+        #[arg(long)]
+        verify: bool,
+        #[arg(long)]
+        evict_source: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Checks privacy policy for a file.
+    PrivacyCheck {
+        file: PathBuf,
+    },
+    /// Key management operations.
+    KeyManage {
+        #[arg(long, value_enum)]
+        action: KeyAction,
+        #[arg(long)]
+        purpose: Option<String>,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum ImportSource {
+    Git,
+    Json,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum FaultDrillTypeCli {
+    NetworkFailure,
+    CorruptedRemote,
+    MissingLocal,
+    DecryptionFailure,
+    ProviderUnavailable,
+    FullRestoreDrill,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum KeyAction {
+    GenerateMaster,
+    DeriveKey,
+    RotateKey,
+    ListKeys,
+    CheckRotation,
 }
 
 /// A failure that has already been printed. `main_entry` exits with `code` and prints nothing more.
@@ -646,6 +738,131 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
             let code = console::run_console_entry(engine, &args).await?;
             if code != 0 {
                 return Err(Reported { code }.into());
+            }
+        }
+        Command::Import { source, repo_path, ref_name, max_commits, json_file } => {
+            match source {
+                ImportSource::Git => {
+                    let config = crate::importer::GitImportConfig {
+                        repo_path: repo_path.unwrap_or_else(|| PathBuf::from(".")),
+                        ref_name: ref_name.unwrap_or_else(|| "HEAD".to_string()),
+                        max_commits: max_commits.unwrap_or(0),
+                        ..Default::default()
+                    };
+                    let importer = crate::importer::HistoryImporter::new(engine, config);
+                    let result = importer.import_git().await?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+                ImportSource::Json => {
+                    let json_path = json_file.context("--json-file required for JSON import")?;
+                    let result = crate::importer::import_from_json(engine, &json_path).await?;
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                }
+            }
+        }
+        Command::Export { output, include_content } => {
+            crate::importer::export_to_json(engine, &output, include_content).await?;
+            println!("Exported history to {}", output.display());
+        }
+        Command::ValidateRecovery { version_id, provider, destination } => {
+            let adapter = match provider {
+                Some(p) => Some(provider_from_env(&p, destination.as_deref())?),
+                None => None,
+            };
+            let validation = engine.validate_recovery(&version_id, adapter.as_deref()).await?;
+            println!("{}", serde_json::to_string_pretty(&validation)?);
+            if !validation.local_verified || (adapter.is_some() && !validation.remote_verified) {
+                return Err(Reported { code: 1 }.into());
+            }
+        }
+        Command::FaultDrill { version_id, drill_type, provider, destination } => {
+            let adapter = provider_from_env(&provider, destination.as_deref())?;
+            let drill_type = match drill_type {
+                FaultDrillTypeCli::NetworkFailure => crate::engine::FaultDrillType::NetworkFailure,
+                FaultDrillTypeCli::CorruptedRemote => crate::engine::FaultDrillType::CorruptedRemote,
+                FaultDrillTypeCli::MissingLocal => crate::engine::FaultDrillType::MissingLocal,
+                FaultDrillTypeCli::DecryptionFailure => crate::engine::FaultDrillType::DecryptionFailure,
+                FaultDrillTypeCli::ProviderUnavailable => crate::engine::FaultDrillType::ProviderUnavailable,
+                FaultDrillTypeCli::FullRestoreDrill => crate::engine::FaultDrillType::FullRestoreDrill,
+            };
+            let result = engine.run_fault_drill(&version_id, adapter.as_ref(), drill_type).await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            if !result.success {
+                return Err(Reported { code: 1 }.into());
+            }
+        }
+        Command::MigrateStorage { source_provider, source_destination, target_provider, target_destination, verify, evict_source, dry_run } => {
+            let source = provider_from_env(&source_provider, source_destination.as_deref())?;
+            let target = provider_from_env(&target_provider, target_destination.as_deref())?;
+            let config = crate::engine::MigrationConfig {
+                source_provider,
+                source_destination: source_destination.map(|p| p.to_string_lossy().to_string()),
+                target_provider,
+                target_destination: target_destination.map(|p| p.to_string_lossy().to_string()),
+                verify_after_copy: verify,
+                evict_source_after_migration: evict_source,
+                dry_run,
+            };
+            let result = engine.migrate_storage(config, source.as_ref(), target.as_ref()).await?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
+            if !result.failed.is_empty() {
+                return Err(Reported { code: 1 }.into());
+            }
+        }
+        Command::PrivacyCheck { file } => {
+            let record = resolve_record(engine, &file).await?;
+            let allowed = crate::policy::check_remote_transfer(engine, &record).await?;
+            let status = if allowed { "ALLOWED" } else { "BLOCKED" };
+            println!("Remote transfer for {}: {}", file.display(), status);
+            if !allowed {
+                return Err(Reported { code: 1 }.into());
+            }
+        }
+        Command::KeyManage { action, purpose } => {
+            use crate::crypto::key_management::*;
+            match action {
+                KeyAction::GenerateMaster => {
+                    let master = MasterKey::new()?;
+                    println!("Master key (hex): {}", hex::encode(master.key));
+                    println!("Store this securely in LADON_MASTER_KEY_HEX");
+                }
+                KeyAction::DeriveKey => {
+                    let purpose = purpose.context("--purpose required for derive-key")?;
+                    let master = load_master_key()?;
+                    let key = master.derive_key(&purpose)?;
+                    println!("Derived key for '{}' (hex): {}", purpose, hex::encode(key));
+                }
+                KeyAction::RotateKey => {
+                    let purpose = purpose.context("--purpose required for rotate-key")?;
+                    let master = load_master_key()?;
+                    let mut registry = KeyRegistry::new();
+                    let rotated = registry.rotate(&purpose)?;
+                    println!("Rotated key for '{}' (hex): {}", purpose, hex::encode(rotated));
+                    // Also update privacy policy
+                    let mut policy = crate::policy::PrivacyPolicy::default();
+                    policy.record_key_rotation(&purpose)?;
+                    crate::policy::set_privacy_policy(policy)?;
+                }
+                KeyAction::ListKeys => {
+                    let master = load_master_key()?;
+                    let purposes = ["archive", "signing", "auth"];
+                    for p in purposes {
+                        let key = master.derive_key(p)?;
+                        println!("{}: {}", p, hex::encode(key));
+                    }
+                }
+                KeyAction::CheckRotation => {
+                    let needs_rotation = crate::policy::check_key_rotation();
+                    if needs_rotation.is_empty() {
+                        println!("All keys are up to date");
+                    } else {
+                        println!("Keys needing rotation:");
+                        for k in needs_rotation {
+                            println!("  {}", k);
+                        }
+                        return Err(Reported { code: 1 }.into());
+                    }
+                }
             }
         }
         Command::Init

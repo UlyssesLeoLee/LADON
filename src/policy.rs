@@ -1,9 +1,12 @@
 //! .LADONignore applies to external data flow; local history still permitted.
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::SystemTime;
+use std::collections::HashMap;
+use chrono;
+use crate::engine::Engine;
 
 pub struct LadonPolicy { root: PathBuf, matcher: Gitignore }
 
@@ -308,6 +311,156 @@ impl RuleStamp {
     }
 }
 
+/// Privacy and security policy (REQ-050).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PrivacyPolicy {
+    /// When true, any sensitive rule match blocks ALL remote transfers.
+    pub block_remote_on_sensitive: bool,
+    /// Minimum OAuth scopes required for each provider.
+    pub oauth_scopes: HashMap<String, Vec<String>>,
+    /// Key separation: different keys for different purposes.
+    pub key_purposes: HashMap<String, KeyPurpose>,
+    /// Audit log of policy decisions.
+    pub audit_enabled: bool,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct KeyPurpose {
+    pub purpose: String, // "archive", "signing", "encryption", "authentication"
+    pub key_id: String,
+    pub rotation_interval_days: Option<u32>,
+    pub last_rotated: Option<String>,
+}
+
+impl Default for PrivacyPolicy {
+    fn default() -> Self {
+        let mut oauth_scopes = HashMap::new();
+        oauth_scopes.insert("google_drive".to_string(), vec!["https://www.googleapis.com/auth/drive.file".to_string()]);
+        
+        let mut key_purposes = HashMap::new();
+        key_purposes.insert("archive".to_string(), KeyPurpose {
+            purpose: "archive".to_string(),
+            key_id: "archive-key".to_string(),
+            rotation_interval_days: Some(90),
+            last_rotated: None,
+        });
+
+        Self {
+            block_remote_on_sensitive: true,
+            oauth_scopes,
+            key_purposes,
+            audit_enabled: true,
+        }
+    }
+}
+
+impl PrivacyPolicy {
+    /// Checks if a remote transfer should be blocked due to sensitive content.
+    pub async fn check_remote_transfer_allowed(&self, engine: &Engine, file: &crate::model::FileRecord) -> Result<bool> {
+        if !self.block_remote_on_sensitive {
+            return Ok(true);
+        }
+        if file.sensitive {
+            return Ok(false);
+        }
+        // Check if content hash is in excluded paths
+        let excluded = engine.content_is_excluded(&file.current_hash).await?;
+        Ok(!excluded)
+    }
+
+    /// Validates that OAuth scopes are minimal for the provider.
+    pub fn validate_oauth_scopes(&self, provider: &str, requested_scopes: &[String]) -> Result<()> {
+        if let Some(required) = self.oauth_scopes.get(provider) {
+            for scope in requested_scopes {
+                if !required.contains(scope) {
+                    bail!("OAuth scope not in minimal set for {}: {}", provider, scope);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Gets the key for a specific purpose.
+    pub fn get_key_for_purpose(&self, purpose: &str) -> Option<&KeyPurpose> {
+        self.key_purposes.get(purpose)
+    }
+
+    /// Checks if a key needs rotation.
+    pub fn key_needs_rotation(&self, purpose: &str) -> bool {
+        if let Some(key_purpose) = self.key_purposes.get(purpose) {
+            if let Some(interval) = key_purpose.rotation_interval_days {
+                if let Some(last) = &key_purpose.last_rotated {
+                    if let Ok(last_date) = chrono::DateTime::parse_from_rfc3339(last) {
+                        let days_since = (chrono::Utc::now() - last_date.with_timezone(&chrono::Utc)).num_days();
+                        return days_since >= interval as i64;
+                    }
+                }
+                return true; // Never rotated
+            }
+        }
+        false
+    }
+
+    /// Records a key rotation.
+    pub fn record_key_rotation(&mut self, purpose: &str) -> Result<()> {
+        if let Some(key_purpose) = self.key_purposes.get_mut(purpose) {
+            key_purpose.last_rotated = Some(chrono::Utc::now().to_rfc3339());
+            Ok(())
+        } else {
+            bail!("Unknown key purpose: {}", purpose)
+        }
+    }
+
+    /// Audits a policy decision (REQ-050: credentials not in logs).
+    pub fn audit_decision(&self, decision: &str, allowed: bool, context: &str) {
+        if self.audit_enabled {
+            // Log without sensitive data
+            eprintln!("AUDIT: decision={} allowed={} context={}", decision, allowed, context);
+        }
+    }
+}
+
+/// Global privacy policy instance.
+static PRIVACY_POLICY: std::sync::OnceLock<PrivacyPolicy> = std::sync::OnceLock::new();
+
+/// Gets the global privacy policy (initializes with defaults if not set).
+pub fn privacy_policy() -> &'static PrivacyPolicy {
+    PRIVACY_POLICY.get_or_init(PrivacyPolicy::default)
+}
+
+/// Sets a custom privacy policy.
+pub fn set_privacy_policy(policy: PrivacyPolicy) -> Result<()> {
+    PRIVACY_POLICY.set(policy).map_err(|_| anyhow!("Privacy policy already initialized"))
+}
+
+/// Checks if remote transfer is allowed for a file (REQ-050: sensitive rules block remote).
+pub async fn check_remote_transfer(engine: &Engine, file: &crate::model::FileRecord) -> Result<bool> {
+    let policy = privacy_policy();
+    let allowed = policy.check_remote_transfer_allowed(engine, file).await?;
+    policy.audit_decision("remote_transfer", allowed, &format!("file={}", file.relative_path));
+    Ok(allowed)
+}
+
+/// Validates OAuth scopes are minimal (REQ-050: OAuth minimal permissions).
+pub fn validate_oauth_scopes(provider: &str, scopes: &[String]) -> Result<()> {
+    let policy = privacy_policy();
+    policy.validate_oauth_scopes(provider, scopes)
+}
+
+/// Gets key for a specific purpose (REQ-050: key separation).
+pub fn get_key_for_purpose(purpose: &str) -> Option<&KeyPurpose> {
+    privacy_policy().get_key_for_purpose(purpose)
+}
+
+/// Checks if any key needs rotation.
+pub fn check_key_rotation() -> Vec<String> {
+    let policy = privacy_policy();
+    policy.key_purposes.iter()
+        .filter(|(_, kp)| policy.key_needs_rotation(&kp.purpose))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// Serializes the tests that load rules, because `LADON_GLOBAL_IGNORE` is process-wide. A test
 /// that points it at a missing file would otherwise make every concurrent load fail.
 #[cfg(test)]
@@ -338,6 +491,7 @@ impl Drop for GlobalIgnoreGuard {
     }
 }
 
+// Test module
 #[cfg(test)]
 mod tests {
     use super::*;

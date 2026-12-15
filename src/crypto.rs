@@ -44,6 +44,119 @@ pub fn open(payload: &[u8], key: &[u8; 32], expected_hash: &str) -> Result<Vec<u
     Ok(decompressed)
 }
 
+/// Key management for key separation (REQ-050).
+/// Derives purpose-specific keys from a master key using HKDF.
+pub mod key_management {
+    use super::*;
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+
+    /// Master key for deriving purpose-specific keys.
+    #[derive(Debug, Clone)]
+    pub struct MasterKey {
+        pub key: [u8; 32],
+    }
+
+    impl MasterKey {
+        /// Creates a new random master key.
+        pub fn new() -> Result<Self> {
+            let mut key = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut key);
+            Ok(Self { key })
+        }
+
+        /// Creates a master key from hex-encoded string.
+        pub fn from_hex(hex: &str) -> Result<Self> {
+            let raw = hex::decode(hex.trim()).map_err(|_| anyhow!("master key must be 64 hex digits"))?;
+            let key: [u8; 32] = raw.try_into().map_err(|_| anyhow!("master key must be exactly 32 bytes"))?;
+            Ok(Self { key })
+        }
+
+        /// Derives a purpose-specific key using HKDF.
+        /// The `purpose` string acts as the HKDF info parameter.
+        pub fn derive_key(&self, purpose: &str) -> Result<[u8; 32]> {
+            let hkdf = Hkdf::<Sha256>::new(None, &self.key);
+            let mut derived = [0u8; 32];
+            hkdf.expand(purpose.as_bytes(), &mut derived)
+                .map_err(|_| anyhow!("HKDF expansion failed"))?;
+            Ok(derived)
+        }
+
+        /// Gets the archive encryption key (for backward compatibility).
+        pub fn archive_key(&self) -> Result<[u8; 32]> {
+            self.derive_key("ladon-archive-v1")
+        }
+
+        /// Gets the signing key.
+        pub fn signing_key(&self) -> Result<[u8; 32]> {
+            self.derive_key("ladon-signing-v1")
+        }
+
+        /// Gets the authentication key.
+        pub fn auth_key(&self) -> Result<[u8; 32]> {
+            self.derive_key("ladon-auth-v1")
+        }
+    }
+
+    /// Loads the master key from environment variable `LADON_MASTER_KEY_HEX`.
+    /// Falls back to `LADON_ARCHIVE_KEY_HEX` for backward compatibility.
+    pub fn load_master_key() -> Result<MasterKey> {
+        if let Ok(_hex) = std::env::var("LADON_MASTER_KEY_HEX") {
+            return MasterKey::from_hex(&_hex);
+        }
+        // Backward compatibility: derive master from archive key
+        if let Ok(_hex) = std::env::var("LADON_ARCHIVE_KEY_HEX") {
+            let archive_key = load_archive_key()?;
+            // Use archive key as master (less secure but compatible)
+            return Ok(MasterKey { key: archive_key });
+        }
+        bail!("LADON_MASTER_KEY_HEX or LADON_ARCHIVE_KEY_HEX required")
+    }
+
+    /// Key registry for managing multiple purpose-specific keys.
+    #[derive(Debug, Default)]
+    pub struct KeyRegistry {
+        keys: std::collections::HashMap<String, [u8; 32]>,
+    }
+
+    impl KeyRegistry {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Registers a key for a specific purpose.
+        pub fn register(&mut self, purpose: &str, key: [u8; 32]) {
+            self.keys.insert(purpose.to_string(), key);
+        }
+
+        /// Gets a key for a purpose, deriving from master if not registered.
+        pub fn get_or_derive(&mut self, purpose: &str, master: &MasterKey) -> Result<[u8; 32]> {
+            if let Some(key) = self.keys.get(purpose) {
+                Ok(*key)
+            } else {
+                let derived = master.derive_key(purpose)?;
+                self.keys.insert(purpose.to_string(), derived);
+                Ok(derived)
+            }
+        }
+
+        /// Rotates a key for a purpose (generates new random key).
+        pub fn rotate(&mut self, purpose: &str) -> Result<[u8; 32]> {
+            let mut key = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut key);
+            self.keys.insert(purpose.to_string(), key);
+            Ok(key)
+        }
+
+        /// Exports all keys as hex strings (for backup - USE WITH CAUTION).
+        pub fn export_hex(&self) -> std::collections::HashMap<String, String> {
+            self.keys.iter()
+                .map(|(k, v)| (k.clone(), hex::encode(v)))
+                .collect()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,5 +216,39 @@ mod tests {
         let err = load_archive_key().unwrap_err();
         assert!(err.to_string().contains("32 bytes"));
         std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+    }
+
+    #[test]
+    fn ut_key_management_01_master_key_derivation() {
+        let master = key_management::MasterKey::new().unwrap();
+        let archive_key = master.archive_key().unwrap();
+        let signing_key = master.signing_key().unwrap();
+        let auth_key = master.auth_key().unwrap();
+        
+        // All derived keys should be different
+        assert_ne!(archive_key, signing_key);
+        assert_ne!(archive_key, auth_key);
+        assert_ne!(signing_key, auth_key);
+    }
+
+    #[test]
+    fn ut_key_management_02_deterministic_derivation() {
+        let master = key_management::MasterKey::from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f").unwrap();
+        let key1 = master.derive_key("test-purpose").unwrap();
+        let key2 = master.derive_key("test-purpose").unwrap();
+        assert_eq!(key1, key2);
+    }
+
+    #[test]
+    fn ut_key_management_03_registry() {
+        let master = key_management::MasterKey::new().unwrap();
+        let mut registry = key_management::KeyRegistry::new();
+        
+        let key1 = registry.get_or_derive("purpose1", &master).unwrap();
+        let key2 = registry.get_or_derive("purpose1", &master).unwrap();
+        assert_eq!(key1, key2);
+        
+        let rotated = registry.rotate("purpose1").unwrap();
+        assert_ne!(key1, rotated);
     }
 }

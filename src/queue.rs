@@ -446,15 +446,14 @@ impl OfflineQueue {
 
         loop {
             // Check daily/monthly budget before each operation
+            let mut usage = self.usage.lock().unwrap();
+            self.reset_budgets_if_needed(&mut *usage);
+            if usage.daily_api_calls >= self.config.daily_api_calls
+                || usage.monthly_api_calls >= self.config.monthly_api_calls
             {
-                let usage = self.usage.lock().unwrap();
-                self.reset_budgets_if_needed(&usage);
-                if usage.daily_api_calls >= self.config.daily_api_calls
-                    || usage.monthly_api_calls >= self.config.monthly_api_calls
-                {
-                    break;
-                }
+                break;
             }
+            drop(usage);
 
             let item = self.dequeue().await;
             let Some(mut item) = item else {

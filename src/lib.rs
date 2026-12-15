@@ -4,6 +4,7 @@ pub mod crypto;
 pub mod diff;
 pub mod engine;
 pub mod entry;
+pub mod importer;
 pub mod model;
 pub mod nema;
 pub mod policy;
@@ -14,7 +15,7 @@ pub mod store;
 pub mod tagging;
 pub mod workspace;
 pub mod queue;
-pub mod chat_task;
+// pub mod chat_task;
 
 pub mod shell;
 pub mod auth;

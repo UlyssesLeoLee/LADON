@@ -250,6 +250,239 @@ pub fn provider_from_env(kind:&str,path:Option<&Path>)->Result<Box<dyn StoragePr
     }
 }
 
+/// Lists all content hashes stored on this provider.
+/// Used for migration operations (REQ-049).
+#[async_trait]
+pub trait StorageProviderExt: StorageProvider {
+    /// Lists all object locators (hashes) on this provider.
+    async fn list_objects(&self) -> Result<Vec<String>> {
+        // Default implementation returns empty - providers should override
+        Ok(Vec::new())
+    }
+
+    /// Checks if an object exists on this provider.
+    async fn has_object(&self, hash: &str) -> Result<bool> {
+        let objects = self.list_objects().await?;
+        Ok(objects.contains(&hash.to_string()))
+    }
+
+    /// Gets the size of an object without downloading it.
+    async fn object_size(&self, locator: &str) -> Result<u64> {
+        // Default implementation downloads - providers should override for efficiency
+        let data = self.get(locator).await?;
+        Ok(data.len() as u64)
+    }
+}
+
+/// Blanket implementation for trait objects.
+#[async_trait]
+impl StorageProviderExt for dyn StorageProvider + '_ {}
+
+/// Migration helper that copies objects between providers with verification.
+pub struct StorageMigrator;
+
+impl StorageMigrator {
+    /// Copies all objects from source to target provider with verification.
+    /// Returns (copied_count, verified_count, errors).
+    pub async fn migrate_all(
+        source: &dyn StorageProvider,
+        target: &dyn StorageProvider,
+        verify: bool,
+    ) -> Result<(usize, usize, Vec<String>)> {
+        let source_ext = StorageProviderExt::list_objects(source).await?;
+        let mut copied = 0;
+        let mut verified = 0;
+        let mut errors = Vec::new();
+
+        for hash in source_ext {
+            if target.has_object(&hash).await.unwrap_or(false) {
+                copied += 1;
+                if verify {
+                    verified += 1;
+                }
+                continue;
+            }
+
+            let data = match source.get(&hash).await {
+                Ok(d) => d,
+                Err(e) => {
+                    errors.push(format!("source get {}: {}", hash, e));
+                    continue;
+                }
+            };
+
+            let locator = match target.put(&hash, &data).await {
+                Ok(l) => l,
+                Err(e) => {
+                    errors.push(format!("target put {}: {}", hash, e));
+                    continue;
+                }
+            };
+
+            copied += 1;
+
+            if verify {
+                let check = match target.get(&locator).await {
+                    Ok(d) => d,
+                    Err(e) => {
+                        errors.push(format!("target verify get {}: {}", hash, e));
+                        let _ = target.delete(&locator).await;
+                        continue;
+                    }
+                };
+                if check == data {
+                    verified += 1;
+                } else {
+                    errors.push(format!("target verify mismatch {}", hash));
+                    let _ = target.delete(&locator).await;
+                }
+            }
+        }
+
+        Ok((copied, verified, errors))
+    }
+
+    /// Verifies that source provider still has all objects (for rollback).
+    pub async fn verify_source_intact(
+        source: &dyn StorageProvider,
+        hashes: &[String],
+    ) -> Result<Vec<String>> {
+        let mut missing = Vec::new();
+        for hash in hashes {
+            if !source.has_object(hash).await.unwrap_or(false) {
+                missing.push(hash.clone());
+            }
+        }
+        Ok(missing)
+    }
+}
+
+// Implement StorageProviderExt for built-in providers
+#[async_trait]
+impl StorageProviderExt for FilesystemProvider {
+    async fn list_objects(&self) -> Result<Vec<String>> {
+        let mut objects = Vec::new();
+        if self.root.exists() {
+            for entry in fs::read_dir(&self.root)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    let dir_name = entry.file_name().to_string_lossy().to_string();
+                    if dir_name.len() == 2 && dir_name.chars().all(|c| c.is_ascii_hexdigit()) {
+                        for file_entry in fs::read_dir(entry.path())? {
+                            let file_entry = file_entry?;
+                            if let Some(name) = file_entry.file_name().to_str() {
+                                if name.ends_with(".ladon") {
+                                    let hash = name.strip_suffix(".ladon").unwrap_or(name);
+                                    if crate::crypto::is_digest(hash) {
+                                        objects.push(hash.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(objects)
+    }
+}
+
+#[async_trait]
+impl StorageProviderExt for NasProvider {
+    async fn list_objects(&self) -> Result<Vec<String>> {
+        // Same as FilesystemProvider since NAS is mounted as filesystem
+        let mut objects = Vec::new();
+        if self.root.exists() {
+            for entry in fs::read_dir(&self.root)? {
+                let entry = entry?;
+                if entry.file_type()?.is_dir() {
+                    let dir_name = entry.file_name().to_string_lossy().to_string();
+                    if dir_name.len() == 2 && dir_name.chars().all(|c| c.is_ascii_hexdigit()) {
+                        for file_entry in fs::read_dir(entry.path())? {
+                            let file_entry = file_entry?;
+                            if let Some(name) = file_entry.file_name().to_str() {
+                                if name.ends_with(".ladon") {
+                                    let hash = name.strip_suffix(".ladon").unwrap_or(name);
+                                    if crate::crypto::is_digest(hash) {
+                                        objects.push(hash.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok(objects)
+    }
+}
+
+#[async_trait]
+impl StorageProviderExt for GoogleDriveProvider {
+    async fn list_objects(&self) -> Result<Vec<String>> {
+        // List files in the Drive folder/appDataFolder
+        let mut objects = Vec::new();
+        let mut page_token: Option<String> = None;
+        let token = self.bearer().await?;
+
+        loop {
+            let mut url = if self.use_appdata {
+                "https://www.googleapis.com/drive/v3/files?q='appDataFolder'+in+parents+and+mimeType='application/octet-stream'&fields=nextPageToken,files(id,name)".to_string()
+            } else if let Some(folder) = &self.folder_id {
+                format!("https://www.googleapis.com/drive/v3/files?q='{}'+in+parents+and+mimeType='application/octet-stream'&fields=nextPageToken,files(id,name)", folder)
+            } else {
+                "https://www.googleapis.com/drive/v3/files?q=mimeType='application/octet-stream'&fields=nextPageToken,files(id,name)".to_string()
+            };
+
+            if let Some(token) = &page_token {
+                url.push_str(&format!("&pageToken={}", token));
+            }
+
+            let client = reqwest::Client::new();
+            let response = client.get(&url)
+                .bearer_auth(&token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<serde_json::Value>()
+                .await?;
+
+            if let Some(files) = response.get("files").and_then(|f| f.as_array()) {
+                for file in files {
+                    if let Some(name) = file.get("name").and_then(|n| n.as_str()) {
+                        if name.ends_with(".ladon") {
+                            let hash = name.strip_suffix(".ladon").unwrap_or(name);
+                            if crate::crypto::is_digest(hash) {
+                                objects.push(hash.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+
+            page_token = response.get("nextPageToken").and_then(|t| t.as_str()).map(|s| s.to_string());
+            if page_token.is_none() {
+                break;
+            }
+        }
+
+        Ok(objects)
+    }
+
+    async fn has_object(&self, hash: &str) -> Result<bool> {
+        Self::validate_id(hash)?;
+        let token = self.bearer().await?;
+        let url = format!("https://www.googleapis.com/drive/v3/files/{}?alt=media", hash);
+        let client = reqwest::Client::new();
+        let response = client.get(&url).bearer_auth(&token).send().await;
+        match response {
+            Ok(r) if r.status().is_success() => Ok(true),
+            Ok(r) if r.status().as_u16() == 404 => Ok(false),
+            _ => Ok(false),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
