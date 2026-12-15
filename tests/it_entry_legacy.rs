@@ -623,7 +623,12 @@ stdout:
       "version": 1,
       "content_hash": "<SHA256>"
     }
-  ]
+  ],
+  "state": "Created",
+  "owner_agent": null,
+  "snapshot_epoch": 0,
+  "expires_at": null,
+  "resource_budget": null
 }
 stderr:
 (empty)
@@ -700,7 +705,7 @@ status: 1
 stdout:
 (empty)
 stderr:
-Error: --destination required for local/nas storage
+Error: --destination required for local storage
 $ ladon archive unknown-version --provider unknown-provider
 status: 1
 stdout:

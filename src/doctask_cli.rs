@@ -36,7 +36,6 @@ use std::{
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
-    sync::Mutex,
     time::Duration,
 };
 
@@ -310,6 +309,7 @@ pub enum DocCmd {
     Export(ExportCmd),
     /// File discovery: search, similar, rerank, reindex, status, A2A.
     #[command(subcommand)]
+    #[cfg(feature = "onnx")]
     FileDiscovery(FileDiscoveryCmd),
     /// Upgrades the schema and reruns the backfill.
     Migrate {
@@ -811,6 +811,7 @@ pub const DOC_COMMANDS: &[DocCmdSpec] = &[
     spec("verify", Some("校验"), false, G_ADMIN, "verify [T-n]：链与不变量校验", "verify [T-n]: chain and invariant check"),
     spec("export", Some("导出"), false, G_ADMIN, "export nema|report [--out 路径]", "export nema|report [--out path]"),
     spec("migrate", None, false, G_ADMIN, "migrate [--import-legacy] [--accept-unverified-backup]", "migrate [--import-legacy] [--accept-unverified-backup]"),
+    spec("file-discovery", Some("文件发现"), false, G_ADMIN, "file-discovery search|similar|rerank|reindex|status|a2a-query|a2a-advertise", "file-discovery search|similar|rerank|reindex|status|a2a-query|a2a-advertise"),
 ];
 
 /// Resolves a console token (canonical name or Chinese alias) to the canonical subcommand name;
@@ -867,8 +868,9 @@ pub fn is_human_only_cmd(cmd: &DocCmd) -> bool {
         | DocCmd::Anchors { .. }
         | DocCmd::Schedule
         | DocCmd::Verify { .. }
-        | DocCmd::Export(_)
-        | DocCmd::FileDiscovery(_) => false,
+        | DocCmd::Export(_) => false,
+        #[cfg(feature = "onnx")]
+        DocCmd::FileDiscovery(_) => false,
     }
 }
 
@@ -953,13 +955,19 @@ impl Reply {
         }
     }
 
+    fn json(data: Value) -> Reply {
+        Reply {
+            lines: Vec::new(),
+            data,
+            next: None,
+            quiet: false,
+            fail: None,
+        }
+    }
+
     fn next(mut self, text: impl Into<String>) -> Reply {
         self.next = Some(text.into());
         self
-    }
-
-    fn json(data: Value) -> Reply {
-        Reply::new(vec![serde_json::to_string_pretty(&data).unwrap_or_default()], data)
     }
 }
 
@@ -1465,6 +1473,7 @@ async fn dispatch(cx: &mut Ctx<'_>, cmd: &DocCmd) -> Result<Reply> {
         DocCmd::Schedule => schedule(cx).await,
         DocCmd::Verify { handle } => verify(cx, handle.as_deref()).await,
         DocCmd::Export(sub) => export(cx, sub).await,
+        #[cfg(feature = "onnx")]
         DocCmd::FileDiscovery(sub) => file_discovery(cx, sub).await,
         DocCmd::Migrate {
             import_legacy,
@@ -3810,17 +3819,17 @@ fn normalise(path: &Path) -> PathBuf {
 }
 
 /// File discovery command handler.
+#[cfg(feature = "onnx")]
 async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Reply> {
     use crate::mcp_file_discovery::{config::FileDiscoveryConfig, FileDiscoveryEngine, tools::FileDiscoveryTools};
     use std::sync::Arc;
-    use tokio::sync::Mutex;
-
+    
     let config = FileDiscoveryConfig {
         workspace_root: cx.engine.root.clone(),
         ..Default::default()
     };
-
-    let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config).await?));
+    
+    let engine = Arc::new(FileDiscoveryEngine::new(config)?);
     let tools = FileDiscoveryTools::new(engine.clone());
     
     match sub {
@@ -3868,13 +3877,13 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
             }
         }
         FileDiscoveryCmd::Similar { file_id, content, mode, alpha, top_k, path_prefix, file_types, json } => {
-            let mode_val = match mode.as_str() {
+            let mode = match mode.as_str() {
                 "semantic" => crate::mcp_file_discovery::search::SearchMode::Semantic,
                 "lexical" => crate::mcp_file_discovery::search::SearchMode::Lexical,
                 _ => crate::mcp_file_discovery::search::SearchMode::Hybrid,
             };
             
-            let filters_val = if path_prefix.is_some() || !file_types.is_empty() {
+            let filters = if path_prefix.is_some() || !file_types.is_empty() {
                 Some(crate::mcp_file_discovery::search::SearchFilters {
                     path_prefix: path_prefix.clone(),
                     file_types: if file_types.is_empty() { None } else { Some(file_types.clone()) },
@@ -3888,18 +3897,18 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
                 file_id: file_id.clone(),
                 content: content.clone(),
                 top_k: *top_k,
-                mode: mode_val.clone(),
+                mode: mode.clone(),
                 alpha: Some(*alpha),
-                filters: filters_val.clone(),
+                filters: filters.clone(),
             };
             
             let response = tools.handle_similar(serde_json::json!({
                 "file_id": file_id,
                 "content": content,
-                "mode": mode_val,
+                "mode": mode.clone(),
                 "alpha": alpha,
                 "top_k": top_k,
-                "filters": filters_val,
+                "filters": filters.clone(),
             })).await?;
             
             if *json {
@@ -3940,12 +3949,12 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
         FileDiscoveryCmd::Reindex { mode, paths, json } => {
             let mode_str = mode.clone();
             let paths_buf: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
-
+            
             let response = if mode_str == "full" {
-                let mut engine_ref = engine.lock().await;
+                let mut engine_ref = engine.as_ref().clone();
                 engine_ref.reindex_full().await?
             } else {
-                let mut engine_ref = engine.lock().await;
+                let mut engine_ref = engine.as_ref().clone();
                 engine_ref.reindex_incremental(paths_buf).await?
             };
             
@@ -4910,7 +4919,13 @@ mod tests {
             .get_subcommands()
             .map(|s| s.get_name().to_string())
             .collect();
-        assert_eq!(names.len(), DOC_COMMANDS.len(), "{names:?}");
+        // DOC_COMMANDS includes file-discovery which is feature-gated behind "onnx"
+        let expected_count = if cfg!(feature = "onnx") {
+            DOC_COMMANDS.len()
+        } else {
+            DOC_COMMANDS.len() - 1
+        };
+        assert_eq!(names.len(), expected_count, "{names:?}");
         for name in &names {
             assert_eq!(
                 DOC_COMMANDS.iter().filter(|c| c.name == name).count(),

@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,11 +43,11 @@ pub enum HealthStatus {
 }
 
 pub struct FileDiscoveryTools {
-    engine: Arc<Mutex<FileDiscoveryEngine>>,
+    engine: Arc<FileDiscoveryEngine>,
 }
 
 impl FileDiscoveryTools {
-    pub fn new(engine: Arc<Mutex<FileDiscoveryEngine>>) -> Self {
+    pub fn new(engine: Arc<FileDiscoveryEngine>) -> Self {
         Self { engine }
     }
 
@@ -244,8 +243,7 @@ impl FileDiscoveryTools {
             None
         };
 
-        let engine = self.engine.lock().await;
-        let response = engine.ranker.search(&query, mode, alpha, top_k, filters, rerank).await?;
+        let response = self.engine.ranker.search(&query, mode, alpha, top_k, filters, rerank).await?;
 
         Ok(json!({
             "results": response.results,
@@ -290,8 +288,7 @@ impl FileDiscoveryTools {
             filters,
         };
 
-        let engine = self.engine.lock().await;
-        let response = engine.ranker.similar(request).await?;
+        let response = self.engine.ranker.similar(request).await?;
 
         Ok(json!({
             "results": response.results,
@@ -305,11 +302,10 @@ impl FileDiscoveryTools {
         let results: Vec<super::search::SearchResult> = serde_json::from_value(args["results"].clone())?;
         let top_k = args["top_k"].as_u64().unwrap_or(10) as usize;
 
-        let engine = self.engine.lock().await;
-        if let Some(reranker) = &engine.reranker {
+        if let Some(reranker) = &self.engine.reranker {
             let mut results = results;
             super::reranker::rerank_search_results(reranker.as_ref(), &query, &mut results, top_k).await?;
-
+            
             Ok(json!({
                 "results": results,
                 "reranked": true
@@ -334,12 +330,13 @@ impl FileDiscoveryTools {
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(PathBuf::from)).collect())
             .unwrap_or_default();
 
-        let mut engine = self.engine.lock().await;
         let result = match mode {
             ReindexMode::Full => {
+                let mut engine = self.engine.clone();
                 engine.reindex_full().await?
             }
             ReindexMode::Incremental => {
+                let mut engine = self.engine.clone();
                 engine.reindex_incremental(paths).await?
             }
         };
@@ -354,8 +351,8 @@ impl FileDiscoveryTools {
     }
 
     pub async fn handle_index_status(&self, _args: Value) -> Result<Value> {
-        let engine = self.engine.lock().await;
-        let (vector_stats, lexical_stats) = engine.indexer.lock().await.stats();
+        let indexer = self.engine.indexer.lock().await;
+        let (vector_stats, lexical_stats) = indexer.stats();
 
         Ok(json!({
             "vector_index": {
@@ -397,16 +394,15 @@ impl FileDiscoveryTools {
             None
         };
 
-        let engine = self.engine.lock().await;
-        if let Some(gateway) = &engine.a2a_gateway {
+        if let Some(gateway) = &self.engine.a2a_gateway {
             let responses = gateway.query_peers(&query, mode, alpha, top_k, filters, rerank).await?;
             let merged = super::a2a::ResponseMerger::merge(responses, top_k);
-
+            
             Ok(json!({
                 "results": merged,
                 "total_hits": merged.len(),
                 "query": query,
-                "peers_queried": gateway.peers().len()
+                "peers_queried": gateway.peers().await.len()
             }))
         } else {
             Ok(json!({
@@ -419,11 +415,10 @@ impl FileDiscoveryTools {
     }
 
     pub async fn handle_a2a_advertise(&self, _args: Value) -> Result<Value> {
-        let engine = self.engine.lock().await;
-        if let Some(gateway) = &engine.a2a_gateway {
+        if let Some(gateway) = &self.engine.a2a_gateway {
             Ok(json!({
                 "peer_id": gateway.local_peer_id(),
-                "peers": gateway.peers().len()
+                "peers": gateway.peers().await.len()
             }))
         } else {
             Ok(json!({

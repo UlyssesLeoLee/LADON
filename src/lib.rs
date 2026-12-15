@@ -13,6 +13,8 @@ pub mod search;
 pub mod store;
 pub mod tagging;
 pub mod workspace;
+pub mod queue;
+pub mod chat_task;
 
 pub mod shell;
 pub mod auth;
@@ -74,9 +76,11 @@ pub mod hermes;
 
 // File discovery: hybrid semantic+lexical search, HNSW vector index, BM25 lexical index,
 // ONNX embeddings, cross-encoder reranking, A2A protocol, and MCP tools.
+#[cfg(feature = "onnx")]
 pub mod mcp_file_discovery;
 
 // File discovery MCP server: JSON-RPC 2.0 over stdio with the 7 file discovery tools.
+#[cfg(feature = "onnx")]
 pub mod mcp_file_discovery_mcp;
 
 // Interactive and scripted `ladon console`: shared command registry, aliases, inbox, Hermes

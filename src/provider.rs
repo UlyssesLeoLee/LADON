@@ -41,6 +41,48 @@ impl StorageProvider for FilesystemProvider {
     }
 }
 
+/// NAS Provider: treats a mounted NAS directory as a filesystem provider.
+/// Future: support SMB/WebDAV via smbclient or davfs2 mount integration.
+#[derive(Clone)]
+pub struct NasProvider { name:String, root:PathBuf }
+impl NasProvider {
+    pub fn new(name:impl Into<String>,root:PathBuf)->Self{Self{name:name.into(),root}}
+    fn target(&self,hash:&str)->Result<PathBuf>{
+        if !is_digest(hash){bail!("invalid content hash");}
+        Ok(self.root.join(&hash[..2]).join(format!("{hash}.ladon")))
+    }
+    /// Verify the NAS mount is accessible by checking the root directory.
+    pub fn verify_mount(&self)->Result<()>{
+        if !self.root.exists(){
+            bail!("NAS mount not accessible at {}", self.root.display());
+        }
+        if !self.root.is_dir(){
+            bail!("NAS mount path is not a directory: {}", self.root.display());
+        }
+        // Try to create a test file to verify write access
+        let test_file = self.root.join(".ladon_nas_write_test");
+        fs::write(&test_file, b"test")?;
+        fs::remove_file(&test_file)?;
+        Ok(())
+    }
+}
+#[async_trait]
+impl StorageProvider for NasProvider {
+    fn name(&self)->&str{&self.name}
+    async fn put(&self,hash:&str,encrypted:&[u8])->Result<String>{
+        let target=self.target(hash)?;fs::create_dir_all(target.parent().unwrap())?;
+        if !target.exists(){
+            let tmp=target.with_extension("ladon.pending");
+            fs::write(&tmp,encrypted)?;fs::rename(tmp,&target)?;
+        }
+        Ok(hash.to_string())
+    }
+    async fn get(&self,locator:&str)->Result<Vec<u8>>{Ok(fs::read(self.target(locator)?)?)}
+    async fn delete(&self,locator:&str)->Result<()>{
+        let p=self.target(locator)?;if p.exists(){fs::remove_file(p)?;}Ok(())
+    }
+}
+
 /// Where a Drive request gets its bearer token. A sign-in refreshes the token before each request.
 enum TokenSource { Fixed(String), SignIn { client:google_oauth::OAuthClient, refresh_token:String } }
 
@@ -78,6 +120,34 @@ impl GoogleDriveProvider {
         Ok(())
     }
 }
+
+/// Retry configuration for Google Drive operations.
+const DRIVE_MAX_RETRIES: u32 = 3;
+const DRIVE_BASE_RETRY_DELAY_MS: u64 = 500;
+
+async fn drive_retry<F, Fut, T>(mut f: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut attempt = 0;
+    loop {
+        match f().await {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                attempt += 1;
+                if attempt >= DRIVE_MAX_RETRIES {
+                    return Err(e);
+                }
+                // Exponential backoff with jitter
+                let delay = DRIVE_BASE_RETRY_DELAY_MS * (1u64 << (attempt - 1));
+                let jitter = rand::random::<u64>() % 250;
+                tokio::time::sleep(Duration::from_millis(delay + jitter)).await;
+            }
+        }
+    }
+}
+
 #[async_trait]
 impl StorageProvider for GoogleDriveProvider {
     fn name(&self)->&str{"google_drive"}
@@ -86,29 +156,38 @@ impl StorageProvider for GoogleDriveProvider {
         let mut meta=json!({"name":format!("{hash}.ladon"),"mimeType":"application/octet-stream"});
         if self.use_appdata {meta["parents"]=json!(["appDataFolder"]);} else if let Some(folder)=&self.folder_id {Self::validate_id(folder)?;meta["parents"]=json!([folder]);}
         // Drive v3 resumable upload: POST metadata, then PUT complete payload. One token serves both requests.
-        let token=self.bearer().await?;
-        let res=self.client.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id")
-            .bearer_auth(&token)
-            .header("X-Upload-Content-Type","application/octet-stream")
-            .header("X-Upload-Content-Length",encrypted.len().to_string())
-            .json(&meta).send().await?.error_for_status()?;
+        let token = drive_retry(|| async { self.bearer().await }).await?;
+        let res = drive_retry(|| async {
+            self.client.post("https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id")
+                .bearer_auth(&token)
+                .header("X-Upload-Content-Type","application/octet-stream")
+                .header("X-Upload-Content-Length",encrypted.len().to_string())
+                .json(&meta).send().await?.error_for_status()
+                .map_err(anyhow::Error::from)
+        }).await?;
         let loc=res.headers().get(reqwest::header::LOCATION)
             .context("Drive did not return resumable session location")?.to_str()?.to_string();
         if !loc.starts_with("https://www.googleapis.com/") && !loc.starts_with("https://www.google.com/") {
             bail!("unexpected upload location origin");
         }
-        let reply:DriveCreate=self.upload_client.put(loc).bearer_auth(&token)
-            .header(reqwest::header::CONTENT_TYPE,"application/octet-stream")
-            .timeout(upload_deadline(encrypted.len()))
-            .body(encrypted.to_vec()).send().await?.error_for_status()?.json().await?;
+        let reply:DriveCreate = drive_retry(|| async {
+            self.upload_client.put(&loc).bearer_auth(&token)
+                .header(reqwest::header::CONTENT_TYPE,"application/octet-stream")
+                .timeout(upload_deadline(encrypted.len()))
+                .body(encrypted.to_vec()).send().await?.error_for_status()?.json().await
+                .map_err(anyhow::Error::from)
+        }).await?;
         Self::validate_id(&reply.id)?;
         Ok(reply.id)
     }
     async fn get(&self,locator:&str)->Result<Vec<u8>>{
         Self::validate_id(locator)?;
         let url=format!("https://www.googleapis.com/drive/v3/files/{locator}?alt=media");
-        let token=self.bearer().await?;
-        let r=self.client.get(url).bearer_auth(&token).send().await?.error_for_status()?;
+        let token = drive_retry(|| async { self.bearer().await }).await?;
+        let r = drive_retry(|| async {
+            self.client.get(&url).bearer_auth(&token).send().await?.error_for_status()
+                .map_err(anyhow::Error::from)
+        }).await?;
         Ok(r.bytes().await?.to_vec())
     }
     async fn delete(&self,_locator:&str)->Result<()>{
@@ -139,9 +218,16 @@ struct DriveCreate{ id:String }
 
 pub fn provider_from_env(kind:&str,path:Option<&Path>)->Result<Box<dyn StorageProvider>>{
     match kind {
-        "local"|"nas"=>{
-            let root=path.context("--destination required for local/nas storage")?;
+        "local"=>{
+            let root=path.context("--destination required for local storage")?;
             Ok(Box::new(FilesystemProvider::new(kind,root.to_path_buf())))
+        }
+        "nas"=>{
+            let root=path.context("--destination required for nas storage")?;
+            let provider = NasProvider::new("nas", root.to_path_buf());
+            // Verify the mount is accessible
+            provider.verify_mount()?;
+            Ok(Box::new(provider))
         }
         "google_drive"=>{
             let folder_id=std::env::var("LADON_GOOGLE_FOLDER_ID").ok();
