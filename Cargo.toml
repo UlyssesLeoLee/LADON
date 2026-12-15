@@ -1,14 +1,18 @@
 [package]
 name = "ladon-explorer"
-version = "0.3.0"
+version = "0.1.0"
 edition = "2021"
-rust-version = "1.85"
-license = "MIT"
-description = "Event-driven file history and governance kernel for LADON Explorer"
+rust-version = "1.91"
+license = "AGPL-3.0"
+description = "Event-driven file history and governance kernel for LADON"
 
 [[bin]]
 name = "ladon"
 path = "src/main.rs"
+
+[features]
+default = []
+onnx = ["dep:ort", "dep:tokenizers", "dep:ndarray", "dep:safetensors"]
 
 [dependencies]
 anyhow = "1"
@@ -16,17 +20,25 @@ aes-gcm = "0.10"
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "env"] }
+glob = "0.3"
 hex = "0.4"
+hnsw_rs = "0.3"
 ignore = "0.4"
+log = "0.4"
+ndarray = { version = "0.17", optional = true }
+num_cpus = "1.17"
 notify = "8"
+ort = { version = "2.0.0-rc.15", features = ["load-dynamic"], optional = true }
 rand = "0.8"
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "blocking"] }
+safetensors = { version = "0.6", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+tokenizers = { version = "0.19", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync"] }
-turso = "=0.8.3"
+turso = { version = "=0.8.3", default-features = false, features = ["mimalloc"] }
 url = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 walkdir = "2"

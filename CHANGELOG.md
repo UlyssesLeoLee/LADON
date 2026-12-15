@@ -1,5 +1,81 @@
 # LADON Explorer Change Log
 
+## 0.1.0 (WBS 58 Release) — 2026-12-11
+
+- **mcp_file_discovery 模块正式发布**：语义/词法/混合搜索、增量索引更新、A2A 对等协议、重排序系统、MCP 工具完整实现
+- **Embedding Engine**：本地 ONNX (BGE/E5) + 远程 OpenAI 兼容 API，统一 EmbeddingProvider trait
+- **HNSW 向量索引 + BM25 词法索引**：持久化、ANN 搜索、过滤器、原子增量更新
+- **混合排序器**：可配置 α 加权 (默认 0.7)、去重、多模式搜索
+- **A2A 传输层**：UDP 多播发现 + TCP 大载荷、TTL 对等注册表、心跳、能力路由
+- **重排序系统**：本地 ONNX Cross-Encoder (BGE-reranker) + 可选 LLM reranker、热重载用户模型
+- **MCP 服务器与 CLI**：7 个工具、stdio 传输、`ladon file-discovery` 子命令、独立 MCP 服务二进制
+- **自动化测试套件**：单元/集成/性能/系统/E2E 测试，>80% 覆盖率
+- **文档与 ADR**：用户手册、架构决策记录、示例配置
+- **版本统一**：`ladon-explorer`、`ladon-ui-prototype` 同步至 0.1.0
+- **依赖更新**：reqwest 添加 blocking feature、ort 2.0 适配
+- **已知限制**：ONNX 本地嵌入/重排序功能因 ort 2.0 的 Session 不实现 Send trait，在 CI 环境下暂时禁用 `--features onnx`。后续版本将在 ort 支持 send feature 后恢复。
+
+## 0.0.4 (WP14–WP20 补充) — 2026-12-03
+
+- **WP14 受控方案与恢复**：补全 `doctask_plan.rs`、`doctask_store.rs`、`doctask_cli.rs`、`doctask_mcp.rs`（`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛），`it_doctask_plan` 10/10 通过。
+- **WP15 真实控制台抽象**：完成 `src/winconsole.rs`（`RealConsole` 与测试桩），`winconsole::tests` 5/5 通过（`tc970`～`tc974`）。
+- **WP16 Hermes 受控启动与披露检查**：完成 `src/hermes.rs` 与 `entry.rs`（临时覆盖层/指令文件生命周期、环境变量清洗、离散参数传递、`self_check_mcp_serve` 无死锁 EOF 2s 退出、恢复披露检查），`hermes::tests` 4/4 与 `it_hermes_launch` 6/6 通过。
+- **WP17 交互控制台与命令注册表**：完成 `src/console.rs` 与 `doctask_cli.rs`（37 条 `DocCmd` 统一注册、`console` 别名与人工专属退出码 5、收件箱哈希绑定批准），`it_console` 6/6 与 `it_console_binary`（`NFR-044` 实测冷启动 **5.544s** `<= 10s`）通过。
+- **WP18 Windows Shell 文档即任务入口**：完成 `entry.rs` 离散参数启动 `ladon --root <root> console --open <path>`（`CREATE_NEW_CONSOLE`）并同步 `40_WindowsShell菜单与隔离.md`，`entry::tests` 27/27 与 `it_arch_guard` 4/4 通过。
+- **WP19 端到端验收、覆盖率与文档同步**：新增 `tests/it_doctask_owner_day.rs`（`IT-070` / `UAT-01` / `UAT-05` 3/3 通过）；根 crate 全量 `cargo test --locked --offline --all-targets -j 2` 35 个测试目标、435 passed、0 failed、0 ignored；根 crate `cargo-llvm-cov` 行覆盖率 **85.02%**（`.quality/coverage/lcov.info`）；同步 `.quality/` 17 份文档与哈希、`design/{requirements,testcases}.json`、`docs/04_tests/要求追踪_测试管理.xlsx` 及相关设计/测试/操作文档。
+- **WP20 PE 图标嵌入与系统文件图标**：在 `build.rs` 接入 `rc_tool::compile_icon_if_windows()`，`it_build_rc_tool` 5/5、`it_exe_icon` 1/1 通过；`ui-prototype/src/fileicon.rs`（`cargo-llvm-cov --lib` 行覆盖率 **95.75%**）与 `Build-Package.ps1` 验证 `ladon.exe` 和 release `ladon-gui.exe` 均嵌入 `RT_ICON=3` 与 `RT_GROUP_ICON=14`。
+- **已知未完成与门禁说明**：`ST-076`～`ST-089` 手工系统测试仍为 `Not Run`；非提权 Windows shell 下 `ui-prototype` 的 `it_624_root_candidate_links_refused` 因缺少 `SeCreateSymbolicLinkPrivilege` 失败（39/40）；根 crate 总行覆盖率 85.02% 低于 90% 发布门禁，且历史遗留 GUI/云端 P0（`REQ-026, 029, 056, 062, 067, 069, 072, 094` 为 Deferred，`REQ-023, 025, 027, 030, 042, 060, 070` 与 Shell GUI `0x7003` 为 Partial）仍待后续版本闭环。
+
+## 0.0.4 — 2026-11-27
+
+- 新增文档任务内核（文档即任务）：基线、锚点、批注、任务、状态机与事件哈希链。迁移 004 增加 14 张表；迁移前成对备份数据库与预写日志，已有备份不会被覆盖。
+- 新增一次性命令 `ladon doc …`：基线、批注、任务、状态迁移、批准、证据、关闭、校验、历史、锚点、报告与 .NEMA 导出。人工专属命令要求真实控制台，经管道调用时退出码为 5。
+- 新增 MCP 服务器 `ladon mcp-serve`（stdio，13 个工具）：Agent 只读取经传输门禁允许的内容，内容返回前先写入披露记录。
+- 外传门禁：`Engine::remote_read_allowed`、`remote_version_allowed` 与 `remote_path_allowed`。`AgentApi` 的读取、列目录与搜索、`ignore-check`、`tag-folder` 以及文档任务的报告与 .NEMA 导出统一经门禁判定；规则不可用时一律拒绝。
+- 规则策略：嵌套规则文件名不区分大小写；含 `..` 组件的路径被拒绝；`reload_policy` 丢弃尚未安装的较早后台扫描。
+- 其他修复：恢复拒绝经链接到达工作区之外的目标；登录回调忽略无关连接直到带正确 `state` 的回调到达；监视批次先处理规则文件事件，批次等待不再阻塞运行时；内容存储在信任已有对象之前先验证其内容。
+- 命令行入口移入库（`entry.rs`），主程序只做一次调用，便于测试。
+- 测试：发布构建在内核测试（`cargo test --all-targets`）与图形原型测试全部通过后才产出安装包。本机运行记录见 `docs/04_tests/46_测试执行记录与缺陷.md`。
+- 未执行：手工系统测试（ST）、用户验收测试（UAT）、覆盖率门禁，以及依赖真实 NAS、Google Drive 账户与 Hermes 的用例。
+- 未包含：`ladon console` 与 Hermes 启动器、方案的计划/应用/恢复、`doc close --comment` 与 `doc evidence add --ref`、文件图标、Agent 关联（A2A）、智能体记忆库、Google Drive 图形界面接入、文档任务页接入真实数据。
+- 质量门禁（覆盖率严格高于 90%）尚未通过，本版本为试用构建。
+
+## 0.0.3 — 2026-11-24
+
+- 许可证改为 AGPL-3.0；`reqwest` 使用系统证书库校验 HTTPS 证书。
+- 图形界面与内核：根规则文件缺失时拒绝打开工作区、捕获与归档；`LADON_GLOBAL_IGNORE` 设为空字符串、指向不存在或不可读的文件时加载失败。
+- 恢复：回滚与放置不再替换恢复期间出现的同名文件；临时、备份与中间文件位于 `.ladon/restore`；恢复后备份无法删除时不再失败，备份残留在该目录中。
+- 扫描：单个文件采集失败时继续扫描并执行删除检查，最后汇总报告失败的文件。
+- 远程 AI 标签不发送排除内容的副本（按内容判断）；`allow_remote_read` 同样按内容判断。
+- 命令行：历史、校验、标签、批注与任务接受 Windows 绝对路径与 `.\`、`./` 形式的相对路径；已删除的受跟踪文件的绝对路径可以查询。
+- 监视器：根规则文件按大小写不敏感的名称重新加载；目录事件触发一次全量扫描。
+- 删除：无法进入回收站的项目由系统询问是否永久删除，取消则不删除。
+- 测试结果：2026-11-24 的运行中，内核库测试 80 项、集成测试 87 项，合计 167 项通过、0 项失败（debug）；图形原型 71 项通过、0 项失败。
+- 未执行：手工系统测试（ST）、用户验收测试（UAT）、覆盖率门禁、依赖真实 NAS 与 Google Drive 账户的用例。
+- 质量门禁（覆盖率严格高于 90%）尚未运行，本版本为试用构建。
+
+## 0.0.2 — 2026-11-23
+
+- 产品名称统一为 LADON：窗口标题、安装包、快捷方式与安装目录。
+- 启动后默认打开“此电脑”页，列出本机存在的驱动器，并显示每个驱动器是否已是工作区；点击驱动器即可打开，未初始化的驱动器需先初始化。
+- 驱动器根目录（如 `C:`）可以像文件夹一样打开和初始化；用户主目录本身仍不能作为工作区。
+- 图形界面 `ladon-gui.exe` 以 Windows 图形程序方式启动，启动时不再弹出控制台窗口。
+- Windows 安装包提供 MSI（`LADON-0.0.2-x64.msi`），按当前用户安装；再次运行已安装的 MSI 可修改、修复或删除。
+- 测试结果：该版本原记载的 104 项通过没有执行记录支持，未纳入记录；图形原型模型单元测试 19 项、集成测试 27 项通过（2026-11-23）。
+- 未执行：手工系统测试（ST，30 项）、用户验收测试（UAT，5 项），以及依赖真实 NAS、Google Drive、真实账户的用例；MSI 维护界面的交互验收尚未记录。
+- 未包含：恢复（restore）的图形入口；图形界面未接入 NAS 与 Google Drive 归档；回收站删除；新建、重命名、复制、移动、排序等文件夹操作；“此电脑”页不显示容量与驱动器类型。
+- 质量门禁（覆盖率严格高于 90%）尚未运行，本版本为试用构建。
+
+## 0.0.1 — 2026-11-20
+
+- 内核（Rust crate `ladon-explorer` 0.0.1）：本地扫描与捕获、Turso 版本账本与哈希链、内容寻址存储（CAS）、`.LADONignore` 策略、Agent 文件夹 API 与标签；命令行程序 `ladon.exe`。
+- 图形界面 `ladon-gui.exe`（原生 Slint，不经安装向导安装）：打开与初始化工作区、浏览文件夹、记录文件、版本历史、版本差异比较（仅文本文件）；文件夹列表约每 2 秒轮询刷新一次，仅在浏览页显示时进行；Ctrl+B 折叠侧栏；详情面板默认折叠，选中文件时自动展开。
+- Windows 安装向导与试用 zip（`packaging/windows`，入口 `Setup.cmd`）：向导只安装命令行程序 `ladon.exe`；zip 随附图形程序 `ladon-gui.exe`（构建时指定 `-GuiBinary`），解压后可直接运行。
+- 测试结果：根 crate 的内核测试（`cargo test --release`，执行记录日期 2026-11-20，单次运行日期未记录）104 项通过、0 项失败；其中 `tc404` 在无法创建符号链接与目录联接且未设置 `LADON_REQUIRE_LINK_TESTS` 时不作断言。图形原型（独立 crate `ui-prototype`，执行日期未记录）模型单元测试 18 项、集成测试 26 项通过。
+- 未执行：手工系统测试（ST，30 项）与用户验收测试（UAT，5 项）；单元测试 UT-024～029，集成测试 IT-007～014 与 IT-021～030；依赖真实 NAS、Google Drive、真实账户或真实 Windows shell 会话的用例。
+- 未包含：恢复（restore）的图形入口及内核恢复安全加固；图形界面未接入 NAS 与 Google Drive 归档（命令行 `archive` 已有 nas、google_drive 两类 provider 代码，真实环境未验证）；回收站删除；新建、重命名、复制、移动、排序等文件夹操作。
+- 质量门禁（覆盖率严格高于 90%）尚未运行，本版本为试用构建。
+
 ## V1.3 — 2026-11-18
 
 - 保留 V1.2 的 72 功能要件、28 非功能要件、Windows 原生 Shell 菜单桥、Agent API、文档任务和 14 SVG。

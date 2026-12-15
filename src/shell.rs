@@ -50,4 +50,41 @@ pub fn open_in_explorer(_path:&Path)->Result<()> {Err(anyhow!("Windows only"))}
 mod tests {
     use super::*;
     #[test] fn ut_shell_result_distinct(){ assert_ne!(ShellResult::MarkSensitive, ShellResult::ViewHistory); }
+
+    #[test]
+    fn ut_shell_result_all_distinct() {
+        let results = [
+            ShellResult::ExecutedOrDismissed,
+            ShellResult::MarkSensitive,
+            ShellResult::ViewHistory,
+            ShellResult::DocumentTask,
+            ShellResult::OpenExplorer,
+        ];
+        for i in 0..results.len() {
+            for j in (i+1)..results.len() {
+                assert_ne!(results[i], results[j], "{:?} == {:?}", results[i], results[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn ut_shell_result_debug() {
+        let result = ShellResult::ExecutedOrDismissed;
+        let debug_str = format!("{:?}", result);
+        assert!(debug_str.contains("ExecutedOrDismissed"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ut_run_isolated_host_not_windows() {
+        let err = run_isolated_host(Path::new("/tmp/test")).unwrap_err();
+        assert!(err.to_string().contains("Windows only"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn ut_open_in_explorer_not_windows() {
+        let err = open_in_explorer(Path::new("/tmp/test")).unwrap_err();
+        assert!(err.to_string().contains("Windows only"));
+    }
 }
