@@ -30,7 +30,7 @@ jobs:
         run: |
           cargo test --locked --all-targets --no-fail-fast 2>&1 | Tee-Object -FilePath kernel-test.log
           if ($LASTEXITCODE -ne 0) {
-            $errs = (Select-String -Path kernel-test.log -Pattern '^error|error\[|FAILED|panicked|^failures:|LNK[0-9]+' | Select-Object -First 25 | ForEach-Object { $_.Line }) -join "`n"
+            $errs = (Select-String -Path kernel-test.log -Pattern '^error|error\['|FAILED|panicked|^failures:|LNK[0-9]+' | Select-Object -First 25 | ForEach-Object { $_.Line }) -join "`n"
             $tail = (Get-Content kernel-test.log -Tail 40) -join "`n"
             foreach ($m in @($errs, $tail)) { Write-Host ("::error title=kernel tests::" + (($m -replace '%','%25' -replace "`r",'') -replace "`n",'%0A')) }
             exit 1
@@ -41,7 +41,7 @@ jobs:
         run: |
           cargo test --locked --manifest-path ui-prototype/Cargo.toml --no-default-features --features kernel --no-fail-fast 2>&1 | Tee-Object -FilePath gui-test.log
           if ($LASTEXITCODE -ne 0) {
-            $errs = (Select-String -Path gui-test.log -Pattern '^error|error\[|FAILED|panicked|^failures:|LNK[0-9]+' | Select-Object -First 25 | ForEach-Object { $_.Line }) -join "`n"
+            $errs = (Select-String -Path gui-test.log -Pattern '^error|error\['|FAILED|panicked|^failures:|LNK[0-9]+' | Select-Object -First 25 | ForEach-Object { $_.Line }) -join "`n"
             $tail = (Get-Content gui-test.log -Tail 40) -join "`n"
             foreach ($m in @($errs, $tail)) { Write-Host ("::error title=gui tests::" + (($m -replace '%','%25' -replace "`r",'') -replace "`n",'%0A')) }
             exit 1

@@ -170,7 +170,7 @@ async fn it_062_handshake_list_ping_and_eof() {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
     assert!(tools.iter().all(|tool| tool.get("outputSchema").is_none()));
     assert_eq!(stub.request("ping", json!({}))["result"], json!({}));
     assert_eq!(
