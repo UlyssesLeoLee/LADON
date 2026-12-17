@@ -185,7 +185,7 @@ fn wire_callbacks(window: &AppWindow) {
 
     window.on_archive_version({
         let weak = weak.clone();
-        move |index, target| with_window(&weak, |ui| archive_version(ui, index, &target))
+        move |index, target| with_window(&weak, |ui| archive_version(ui, index, target.as_str()))
     });
 
     window.on_restore_version({

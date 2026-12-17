@@ -1,67 +1,95 @@
-// Design tokens taken from the interactive preview stylesheet (ui-v13-responsive/interactive-preview.html).
+// Modern wabi-sabi design system (REQ-064).
+// Warm white (bg), mist gray (muted/line), moss green (accent), modern fonts, Explorer-level density.
 // Every page and component uses these values; do not hard-code colours elsewhere.
 
 export global Palette {
-    out property <color> text: #27342c;
-    out property <color> muted: #778279;
-    out property <color> bg: #f1f3ef;
-    out property <color> surface: #ffffff;
-    out property <color> line: #e5e9e3;
-    out property <color> line-soft: #eff1ed;
-    out property <color> accent: #617b63;
-    out property <color> hover: #edf2ec;
-    out property <color> side: #f8faf7;
-    out property <color> nav-text: #5f6d61;
-    out property <color> nav-active: #e8eee5;
-    out property <color> nav-active-text: #375b3e;
-    out property <color> primary: #71896c;
-    out property <color> primary-dark: #698469;
-    out property <color> tab-bar: #fcfdfc;
-    out property <color> tab-active: #eff3ed;
-    out property <color> tab-active-text: #34513b;
-    out property <color> tab-active-line: #69876a;
-    out property <color> tab-text: #7b817e;
-    out property <color> pill-text: #5b695d;
-    out property <color> dock: #fafbf9;
-    out property <color> dock-line: #dae2d7;
-    out property <color> chip: #f1f4ee;
-    out property <color> chip-line: #dfe7db;
-    out property <color> msg: #eef2ec;
-    out property <color> status: #838e86;
-    out property <color> critical: #ab643b;
-    out property <color> header-text: #8b948d;
-    out property <color> state-text: #678468;
-    out property <color> sensitive: #44634b;
-    out property <color> sensitive-bg: #f0f6ee;
-    out property <color> focus-ring: #7eab80;
-    out property <color> menu-hover: #eef3ec;
-    out property <color> menu-line: #dce3d9;
-    out property <color> toast-bg: #f8fcf7;
-    out property <color> toast-line: #cbdccb;
-    out property <color> toast-text: #426048;
-    out property <color> scrim: #1f2a2280;
-    out property <color> danger: #a33a2b;
-    out property <color> added-bg: #e3f1e5;
-    out property <color> added-text: #1d5a2c;
-    out property <color> removed-bg: #f7e4e0;
-    out property <color> removed-text: #8a2b1f;
-    out property <color> logo-tint: #698269;
+    // Core neutrals — warm white base, mist gray lines, charcoal text
+    out property <color> text: #2d2f2c;           // Near-black with warm undertone
+    out property <color> muted: #8a8f88;          // Mist gray for secondary text
+    out property <color> bg: #faf9f6;             // Warm white background (paper)
+    out property <color> surface: #ffffff;        // Pure white cards
+    out property <color> line: #e8e7e0;           // Mist gray borders
+    out property <color> line-soft: #efeedd;      // Subtle separators
+
+    // Moss green accent family — calm, natural, accessible
+    out property <color> accent: #5a7a5a;         // Primary moss green
+    out property <color> accent-light: #7aa87a;   // Lighter for hover/focus
+    out property <color> accent-dark: #456045;    // Darker for pressed/active
+    out property <color> hover: #f0f4ee;          // Moss-tinted hover
+    out property <color> pressed: #e4ebe1;        // Moss-tinted pressed
+
+    // Sidebar & navigation
+    out property <color> side: #f6f5f1;           // Sidebar warm white
+    out property <color> nav-text: #6b7268;       // Nav inactive text
+    out property <color> nav-active: #eef2eb;     // Nav active background
+    out property <color> nav-active-text: #3d5a3d; // Nav active text
+
+    // Interactive elements
+    out property <color> primary: #5a7a5a;        // Primary buttons
+    out property <color> primary-dark: #4d684d;   // Primary pressed
+    out property <color> tab-bar: #fcfcf9;        // Tab strip background
+    out property <color> tab-active: #f2f6f0;     // Active tab
+    out property <color> tab-active-text: #3d5a3d; // Active tab text
+    out property <color> tab-active-line: #5a7a5a; // Active tab indicator
+    out property <color> tab-text: #8a8f88;       // Inactive tab text
+
+    // Pills, chips, status
+    out property <color> pill-text: #5a6a5a;      // Pill label text
+    out property <color> dock: #fdfcf8;           // Bottom dock background
+    out property <color> dock-line: #e2e1d9;      // Dock top border
+    out property <color> chip: #f0f2ed;           // Chip background
+    out property <color> chip-line: #e0e3da;      // Chip border
+    out property <color> msg: #f1f4ef;            // Chat message bubble
+
+    // Semantic colors
+    out property <color> status: #7d8479;         // Status bar text
+    out property <color> critical: #b87a4d;       // Warning (warm amber)
+    out property <color> header-text: #8a8f88;    // Section headers
+    out property <color> state-text: #6b7a6b;     // State indicators
+    out property <color> sensitive: #556b55;      // Sensitive resource indicator
+    out property <color> sensitive-bg: #eff4ed;   // Sensitive badge background
+    out property <color> focus-ring: #6aa86a;     // Focus ring (moss green)
+
+    // Menus, overlays, toasts
+    out property <color> menu-hover: #eff3ed;     // Menu item hover
+    out property <color> menu-line: #dce3da;      // Menu border
+    out property <color> toast-bg: #f9fbf7;       // Toast background
+    out property <color> toast-line: #d0d8cf;     // Toast border
+    out property <color> toast-text: #4a604a;     // Toast text
+    out property <color> scrim: #2d2f2ccc;        // Modal backdrop (80% charcoal)
+
+    // Danger / destructive
+    out property <color> danger: #b84a3d;         // Danger actions
+    out property <color> danger-bg: #fdf0ef;      // Danger background
+    out property <color> added-bg: #e8f2e8;       // Diff added
+    out property <color> added-text: #2d5a2d;     // Diff added text
+    out property <color> removed-bg: #f8e8e5;     // Diff removed
+    out property <color> removed-text: #8a3528;   // Diff removed text
+    out property <color> logo-tint: #5a7a5a;      // Logo tint
 }
 
 export global Metrics {
-    out property <length> titlebar-height: 50px;
-    out property <length> tabs-height: 44px;
-    out property <length> location-height: 50px;
-    out property <length> sidebar-width: 238px;
-    out property <length> sidebar-collapsed: 62px;
-    out property <length> nav-height: 46px;
-    out property <length> nav-radius: 11px;
-    out property <length> dock-min-height: 50px;
-    out property <length> row-height: 49px;
-    out property <length> header-height: 42px;
-    out property <length> card-radius: 12px;
-    out property <length> chip-radius: 9px;
+    out property <length> titlebar-height: 44px;   // Reduced for density
+    out property <length> tabs-height: 40px;       // Reduced for density
+    out property <length> location-height: 44px;   // Reduced for density
+    out property <length> sidebar-width: 240px;
+    out property <length> sidebar-collapsed: 56px; // Icon-only mode
+    out property <length> nav-height: 38px;        // Reduced row height
+    out property <length> nav-radius: 8px;
+    out property <length> dock-min-height: 48px;
+    out property <length> row-height: 36px;        // Explorer-level density
+    out property <length> header-height: 36px;
+    out property <length> card-radius: 10px;
+    out property <length> chip-radius: 8px;
     out property <length> font-small: 11px;
     out property <length> font-body: 13px;
-    out property <length> font-title: 19px;
+    out property <length> font-title: 17px;        // Slightly smaller
+    out property <length> font-mono: 12px;         // Monospace for codes
+    out property <duration> tooltip-delay: 600ms;    // REQ-063: hover tooltip delay
+    out property <length> hover-action-width: 28px; // REQ-063: row action button size
+}
+
+export global Typography {
+    out property <string> font-family: "Microsoft YaHei UI";
+    out property <string> font-mono: "Cascadia Code";
 }

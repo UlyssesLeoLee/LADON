@@ -1,6 +1,6 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { Palette } from "theme.slint";
-import { Btn, Pill, NavList, MenuRow, ChatLine } from "widgets.slint";
+import { Palette, Metrics, Typography } from "theme.slint";
+import { Btn, Pill, NavList, MenuRow, ChatLine, RowHoverActions, Tooltip } from "widgets.slint";
 
 export struct FileItem {
     name: string,
@@ -229,7 +229,7 @@ export component AppWindow inherits Window {
     preferred-height: 760px;
     min-width: 960px;
     min-height: 640px;
-    default-font-family: "Microsoft YaHei UI";
+    default-font-family: Typography.font-family;
     background: Palette.bg;
     no-frame: true;
     forward-focus: path-field;
@@ -457,7 +457,7 @@ export component AppWindow inherits Window {
 
             // Tab strip: product mark, view tabs, tenant switcher.
             Rectangle {
-                height: 44px;
+                height: Metrics.tabs-height;
                 background: Palette.tab-bar;
                 WindowMoveArea { }
                 HorizontalLayout {
@@ -477,6 +477,7 @@ export component AppWindow inherits Window {
                         font-size: 13px;
                         font-weight: 600;
                         color: Palette.text;
+                        font-family: Typography.font-family;
                         vertical-alignment: center;
                     }
                     Rectangle { width: 14px; }
@@ -491,6 +492,7 @@ export component AppWindow inherits Window {
                             height: 30px;
                             text: "文件浏览";
                             font-size: 12px;
+                            font-family: Typography.font-family;
                             color: (root.section == 0 && root.page == 0) ? Palette.tab-active-text : Palette.tab-text;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -512,6 +514,7 @@ export component AppWindow inherits Window {
                             height: 30px;
                             text: "文档任务";
                             font-size: 12px;
+                            font-family: Typography.font-family;
                             color: (root.section == 1 && root.page == 0) ? Palette.tab-active-text : Palette.tab-text;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -544,6 +547,7 @@ export component AppWindow inherits Window {
                             height: 30px;
                             text: "个人";
                             font-size: 12px;
+                            font-family: Typography.font-family;
                             color: Palette.pill-text;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -565,6 +569,7 @@ export component AppWindow inherits Window {
                             height: 30px;
                             text: "帮助";
                             font-size: 12px;
+                            font-family: Typography.font-family;
                             color: Palette.tab-text;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -594,7 +599,7 @@ export component AppWindow inherits Window {
 
             // Location bar: path field, navigation and the search box.
             Rectangle {
-                height: 48px;
+                height: Metrics.location-height;
                 background: Palette.bg;
                 HorizontalLayout {
                     padding: 9px;
@@ -618,7 +623,8 @@ export component AppWindow inherits Window {
                                 horizontal-stretch: 1;
                                 text: root.workspace-root;
                                 read-only: true;
-                                font-size: 13px;
+                                font-size: Metrics.font-body;
+                                font-family: Typography.font-family;
                                 color: Palette.text;
                                 vertical-alignment: center;
                             }
@@ -634,7 +640,8 @@ export component AppWindow inherits Window {
                             x: 12px;
                             height: 100%;
                             text: "搜索（未实现）";
-                            font-size: 12px;
+                            font-size: Metrics.font-small;
+                            font-family: Typography.font-family;
                             color: Palette.header-text;
                             vertical-alignment: center;
                         }
@@ -657,6 +664,7 @@ export component AppWindow inherits Window {
                             height: 404px;
                             labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "云盘存储", "版本历史", "LADON Ignore"];
                             glyphs: ["此", "快", "文", "搜", "任", "F", "云", "历", "I"];
+                            tooltips: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "云盘存储", "版本历史", "LADON Ignore"];
                             active: root.page == 1 ? 7 : (root.page == 2 ? 0 : root.nav-index);
                             expanded: !root.sidebar-collapsed;
                             history-ok: root.history-available;
@@ -683,7 +691,7 @@ export component AppWindow inherits Window {
                                     width: 100%;
                                     height: 100%;
                                     for node[index] in root.tree-items : Rectangle {
-                                        height: 28px;
+                                        height: Metrics.nav-height;
                                         background: root.tree-selected == index ? Palette.nav-active : transparent;
 
                                         tree-ta := TouchArea {
@@ -706,7 +714,8 @@ export component AppWindow inherits Window {
                                             }
                                             Text {
                                                 text: node.name;
-                                                font-size: 12px;
+                                                font-size: Metrics.font-body;
+                                                font-family: Typography.font-family;
                                                 color: Palette.text;
                                                 vertical-alignment: center;
                                                 overflow: elide;
@@ -731,11 +740,11 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     padding: 16px;
                     spacing: 12px;
-                    Text { text: "此电脑"; font-size: 18px; font-weight: 600; color: Palette.text; }
+                    Text { text: "此电脑"; font-size: Metrics.font-title; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                     Rectangle {
                         vertical-stretch: 1;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         clip: true;
@@ -760,7 +769,8 @@ export component AppWindow inherits Window {
                                     spacing: 12px;
                                     Text {
                                         text: drive.label;
-                                        font-size: 13px;
+                                        font-size: Metrics.font-body;
+                                        font-family: Typography.font-family;
                                         color: Palette.text;
                                         vertical-alignment: center;
                                         overflow: elide;
@@ -768,13 +778,15 @@ export component AppWindow inherits Window {
                                     }
                                     Text {
                                         text: drive.status-text;
-                                        font-size: 12px;
+                                        font-size: Metrics.font-small;
+                                        font-family: Typography.font-family;
                                         color: Palette.state-text;
                                         vertical-alignment: center;
                                     }
                                     Text {
                                         text: drive.capacity-text;
-                                        font-size: 12px;
+                                        font-size: Metrics.font-small;
+                                        font-family: Typography.font-family;
                                         color: Palette.muted;
                                         vertical-alignment: center;
                                     }
@@ -788,7 +800,8 @@ export component AppWindow inherits Window {
                             width: 100%;
                             height: 100%;
                             text: "没有可用的驱动器";
-                            font-size: 13px;
+                            font-size: Metrics.font-body;
+                            font-family: Typography.font-family;
                             color: Palette.header-text;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -811,23 +824,23 @@ export component AppWindow inherits Window {
                             HorizontalLayout {
                                 padding-top: 4px;
                                 spacing: 6px;
-                                Btn { small: true; label: "新建"; disabled: true; }
-                                Btn { small: true; label: "复制"; disabled: true; }
+                                Btn { small: true; label: "新建 (Ctrl+N)"; disabled: true; }
+                                Btn { small: true; label: "复制 (Ctrl+C)"; disabled: true; }
                                 Btn { small: true; label: "分享"; disabled: true; }
                                 Btn {
                                     small: true;
-                                    label: "文档任务";
+                                    label: "文档任务 (Ctrl+T)";
                                     clicked => { root.section = 1; root.nav-index = 4; }
                                 }
                                 Btn {
                                     small: true;
-                                    label: "AI 标签";
+                                    label: "AI 标签 (Ctrl+Shift+T)";
                                     disabled: root.busy || !root.workspace-open;
                                     clicked => { root.tag-open = true; }
                                 }
                                 Btn {
                                     small: true;
-                                    label: "历史";
+                                    label: "历史 (Ctrl+H)";
                                     disabled: root.selected < 0 || !root.selected-tracked || root.selected-is-folder || root.busy || root.worker-stopped;
                                     clicked => { root.open-history(); }
                                 }
@@ -838,7 +851,7 @@ export component AppWindow inherits Window {
                                 }
                                 Btn {
                                     small: true;
-                                    label: root.details-shown ? "收起详情" : "详情";
+                                    label: root.details-shown ? "收起详情 (Ctrl+D)" : "详情 (Ctrl+D)";
                                     clicked => {
                                         if (root.details-shown) {
                                             root.details-closed-manual = true;
@@ -852,7 +865,8 @@ export component AppWindow inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 Text {
                                     text: root.workspace-open ? "已同步" : "未打开工作区";
-                                    font-size: 12px;
+                                    font-size: Metrics.font-small;
+                                    font-family: Typography.font-family;
                                     color: Palette.state-text;
                                     vertical-alignment: center;
                                 }
@@ -865,11 +879,11 @@ export component AppWindow inherits Window {
                                 padding-left: 14px;
                                 padding-right: 14px;
                                 spacing: 8px;
-                                Text { text: "名称"; font-size: 12px; color: Palette.header-text; horizontal-stretch: 1; vertical-alignment: center; }
+                                Text { text: "名称"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.header-text; horizontal-stretch: 1; vertical-alignment: center; }
                                 Rectangle { width: 22px; }
-                                Text { text: "修改时间"; font-size: 12px; color: Palette.header-text; width: 150px; vertical-alignment: center; }
-                                Text { text: "大小"; font-size: 12px; color: Palette.header-text; width: 90px; vertical-alignment: center; }
-                                Text { text: "状态"; font-size: 12px; color: Palette.header-text; width: 140px; vertical-alignment: center; }
+                                Text { text: "修改时间"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.header-text; width: 150px; vertical-alignment: center; }
+                                Text { text: "大小"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.header-text; width: 90px; vertical-alignment: center; }
+                                Text { text: "状态"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.header-text; width: 140px; vertical-alignment: center; }
                             }
                         }
 
@@ -936,8 +950,8 @@ export component AppWindow inherits Window {
                                 width: 100%;
                                 height: 100%;
                                 for item[index] in root.folder-items : Rectangle {
-                                    height: 40px;
-                                    background: root.selected == index ? Palette.nav-active : transparent;
+                                    height: Metrics.row-height;
+                                    background: root.selected == index ? Palette.nav-active : (row-ta.has-hover ? Palette.hover : transparent);
 
                                     row-ta := TouchArea {
                                         width: 100%;
@@ -958,6 +972,40 @@ export component AppWindow inherits Window {
                                                     root.menu-open = true;
                                                 }
                                             }
+                                        }
+                                    }
+
+                                    // REQ-063: Row hover actions for progressive disclosure
+                                    hover-actions := RowHoverActions {
+                                        visible: row-ta.has-hover;
+                                        x: root.width - Metrics.hover-action-width - 8px;
+                                        y: 0;
+                                        can-open: true;
+                                        can-history: item.tracked && !item.is-folder;
+                                        can-tag: !item.is-folder && root.workspace-open;
+                                        can-sensitive: !item.is-folder && root.workspace-open;
+                                        is-folder: item.is-folder;
+                                        is-tracked: item.tracked;
+                                        action-open => {
+                                            if (item.is-folder) {
+                                                root.enter-folder(item.relative-path);
+                                            } else {
+                                                root.open-file(item.relative-path);
+                                            }
+                                        }
+                                        action-history => {
+                                            root.select-row(index);
+                                            root.open-history();
+                                        }
+                                        action-tag => {
+                                            root.select-row(index);
+                                            root.tag-open = true;
+                                        }
+                                        action-sensitive => {
+                                            root.select-row(index);
+                                            root.menu-row = index;
+                                            root.menu-open = false;
+                                            root.classic-open = true;
                                         }
                                     }
 
@@ -989,24 +1037,17 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: item.name;
                                             font-weight: item.is-folder ? 600 : 400;
-                                            font-size: 13px;
+                                            font-size: Metrics.font-body;
+                                            font-family: Typography.font-family;
                                             color: item.is-link && root.selected != index ? Palette.muted : Palette.text;
                                             vertical-alignment: center;
                                             overflow: elide;
                                             horizontal-stretch: 1;
                                         }
                                         Text {
-                                            visible: row-ta.has-hover;
-                                            text: "…";
-                                            font-size: 14px;
-                                            color: Palette.muted;
-                                            width: 22px;
-                                            horizontal-alignment: center;
-                                            vertical-alignment: center;
-                                        }
-                                        Text {
                                             text: item.modified-text;
-                                            font-size: 12px;
+                                            font-size: Metrics.font-small;
+                                            font-family: Typography.font-mono;
                                             color: Palette.muted;
                                             width: 150px;
                                             vertical-alignment: center;
@@ -1014,14 +1055,16 @@ export component AppWindow inherits Window {
                                         }
                                         Text {
                                             text: item.size-text;
-                                            font-size: 12px;
+                                            font-size: Metrics.font-small;
+                                            font-family: Typography.font-mono;
                                             color: Palette.muted;
                                             width: 90px;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: item.status-text;
-                                            font-size: 12px;
+                                            font-size: Metrics.font-small;
+                                            font-family: Typography.font-family;
                                             color: item.tracked ? Palette.accent : Palette.muted;
                                             width: 140px;
                                             vertical-alignment: center;
@@ -1056,7 +1099,7 @@ export component AppWindow inherits Window {
                     if root.details-shown : Rectangle {
                         width: 280px;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         VerticalLayout {
@@ -1064,7 +1107,7 @@ export component AppWindow inherits Window {
                             spacing: 10px;
                             HorizontalLayout {
                                 spacing: 8px;
-                                Text { text: "详情"; font-size: 12px; color: Palette.header-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                Text { text: "详情"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.header-text; vertical-alignment: center; horizontal-stretch: 1; }
                                 Btn {
                                     small: true;
                                     label: "收起";
@@ -1076,7 +1119,8 @@ export component AppWindow inherits Window {
                             }
                             Text {
                                 text: root.selected >= 0 ? root.selected-name : "未选择文件";
-                                font-size: 16px;
+                                font-size: Metrics.font-title;
+                                font-family: Typography.font-family;
                                 font-weight: 600;
                                 color: Palette.text;
                                 wrap: word-wrap;
@@ -1084,21 +1128,24 @@ export component AppWindow inherits Window {
                             Text {
                                 visible: root.selected >= 0;
                                 text: "状态：" + root.selected-status;
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 color: Palette.state-text;
                                 wrap: word-wrap;
                             }
                             Text {
                                 visible: root.selected >= 0;
                                 text: "大小：" + root.selected-size + "    修改：" + root.selected-modified;
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-mono;
                                 color: Palette.muted;
                                 wrap: word-wrap;
                             }
                             Text {
                                 visible: root.details-version != "";
                                 text: root.details-version;
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 color: Palette.text;
                                 wrap: word-wrap;
                             }
@@ -1110,7 +1157,8 @@ export component AppWindow inherits Window {
                                     padding: 10px;
                                     Text {
                                         text: "敏感文件：内容不会上传到外部存储或 AI。";
-                                        font-size: 12px;
+                                        font-size: Metrics.font-small;
+                                        font-family: Typography.font-family;
                                         color: Palette.sensitive;
                                         wrap: word-wrap;
                                     }
@@ -1160,7 +1208,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             height: 46px;
                             background: Palette.surface;
-                            border-radius: 10px;
+                            border-radius: Metrics.card-radius;
                             border-width: 1px;
                             border-color: Palette.line;
                             HorizontalLayout {
@@ -1169,8 +1217,8 @@ export component AppWindow inherits Window {
                                 padding-top: 12px;
                                 padding-bottom: 12px;
                                 spacing: 8px;
-                                Text { text: "要件定义.md"; font-size: 15px; font-weight: 600; color: Palette.text; vertical-alignment: center; }
-                                Text { text: "产品设计 · 文档即任务"; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                Text { text: "要件定义.md"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; vertical-alignment: center; }
+                                Text { text: "产品设计 · 文档即任务"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
                                 Pill { label: "已同步"; tint: Palette.sensitive; fill: Palette.sensitive-bg; }
                                 Btn { small: true; label: "生成变更计划"; disabled: true; }
@@ -1179,17 +1227,18 @@ export component AppWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: Palette.surface;
-                            border-radius: 10px;
+                            border-radius: Metrics.card-radius;
                             border-width: 1px;
                             border-color: Palette.line;
                             VerticalLayout {
                                 padding: 28px;
                                 spacing: 12px;
-                                Text { text: "要件定义书"; font-size: 22px; font-weight: 600; color: Palette.text; }
-                                Text { text: "REQ-023 自动同步流程"; font-size: 15px; font-weight: 600; color: Palette.accent; }
+                                Text { text: "要件定义书"; font-size: Metrics.font-title; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
+                                Text { text: "REQ-023 自动同步流程"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.accent; }
                                 Text {
                                     text: "系统在检测到文件版本变化后生成同步计划，并在本地完成差异比对。所有内容仅在授权工作区内处理，不向外部服务发送敏感资料。";
-                                    font-size: 13px;
+                                    font-size: Metrics.font-body;
+                                    font-family: Typography.font-family;
                                     color: Palette.text;
                                     wrap: word-wrap;
                                 }
@@ -1201,14 +1250,15 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         padding: 12px;
                                         spacing: 4px;
-                                        Text { text: "批注 · Kate"; font-size: 12px; font-weight: 600; color: Palette.state-text; }
-                                        Text { text: "此处需要与 ST-014 对齐，见测试关系图。"; font-size: 13px; color: Palette.text; wrap: word-wrap; }
+                                        Text { text: "批注 · Kate"; font-size: Metrics.font-small; font-family: Typography.font-family; font-weight: 600; color: Palette.state-text; }
+                                        Text { text: "此处需要与 ST-014 对齐，见测试关系图。"; font-size: Metrics.font-body; font-family: Typography.font-family; color: Palette.text; wrap: word-wrap; }
                                     }
                                 }
-                                Text { text: "第 2 节 · 版本与差异"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text { text: "第 2 节 · 版本与差异"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                                 Text {
                                     text: "每次保存都会形成一个版本。版本之间的差异按行展示，二进制文件不展开比较。";
-                                    font-size: 13px;
+                                    font-size: Metrics.font-body;
+                                    font-family: Typography.font-family;
                                     color: Palette.muted;
                                     wrap: word-wrap;
                                 }
@@ -1230,13 +1280,13 @@ export component AppWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: Palette.surface;
-                            border-radius: 10px;
+                            border-radius: Metrics.card-radius;
                             border-width: 1px;
                             border-color: Palette.line;
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 6px;
-                                Text { text: "文档任务"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text { text: "文档任务"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                                 TaskRow { label: "更新 REQ-023 接口说明"; status: "待处理"; }
                                 TaskRow { label: "同步 ST-014 测试用例"; status: "进行中"; }
                                 TaskRow { label: "确认 architecture.nema 引用"; status: "已完成"; done: true; }
@@ -1246,21 +1296,21 @@ export component AppWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: Palette.surface;
-                            border-radius: 10px;
+                            border-radius: Metrics.card-radius;
                             border-width: 1px;
                             border-color: Palette.line;
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 10px;
-                                Text { text: "批注"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text { text: "批注"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                                 Rectangle {
                                     background: Palette.chip;
                                     border-radius: 8px;
                                     VerticalLayout {
                                         padding: 10px;
                                         spacing: 4px;
-                                        Text { text: "Kate · 15:20"; font-size: 11px; color: Palette.status; }
-                                        Text { text: "REQ-023 修改已同步，请检查第 3 节。"; font-size: 12px; color: Palette.text; wrap: word-wrap; }
+                                        Text { text: "Kate · 15:20"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.status; }
+                                        Text { text: "REQ-023 修改已同步，请检查第 3 节。"; font-size: Metrics.font-body; font-family: Typography.font-family; color: Palette.text; wrap: word-wrap; }
                                     }
                                 }
                                 Rectangle {
@@ -1269,8 +1319,8 @@ export component AppWindow inherits Window {
                                     VerticalLayout {
                                         padding: 10px;
                                         spacing: 4px;
-                                        Text { text: "Mike · 15:32"; font-size: 11px; color: Palette.status; }
-                                        Text { text: "已审阅，等待 ST-014 更新。"; font-size: 12px; color: Palette.text; wrap: word-wrap; }
+                                        Text { text: "Mike · 15:32"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.status; }
+                                        Text { text: "已审阅，等待 ST-014 更新。"; font-size: Metrics.font-body; font-family: Typography.font-family; color: Palette.text; wrap: word-wrap; }
                                     }
                                 }
                                 Rectangle { vertical-stretch: 1; }
@@ -1284,10 +1334,11 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     padding: 16px;
                     spacing: 12px;
-                    Text { text: "FileSpace · 并行工作区"; font-size: 18px; font-weight: 600; color: Palette.text; }
+                    Text { text: "FileSpace · 并行工作区"; font-size: Metrics.font-title; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                     Text {
                         text: "TaskSpace 模式 · Snapshot 隔离 · Commit Coordinator 统一合并";
-                        font-size: 12px;
+                        font-size: Metrics.font-small;
+                        font-family: Typography.font-family;
                         color: Palette.muted;
                     }
                     HorizontalLayout {
@@ -1299,13 +1350,13 @@ export component AppWindow inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         VerticalLayout {
                             padding: 14px;
                             spacing: 6px;
-                            Text { text: "Agent 操作计划 · 提交审查"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                            Text { text: "Agent 操作计划 · 提交审查"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                             ArchiveRow { file: "调用 REQ-023 更新说明"; version: "A-01"; status: "待审查"; }
                             ArchiveRow { file: "更新 ST-014 测试用例"; version: "B-02"; status: "等待"; }
                             ArchiveRow { file: "标记 STG-014 过期"; version: "C-03"; status: "已通过"; }
@@ -1319,10 +1370,11 @@ export component AppWindow inherits Window {
                     horizontal-stretch: 1;
                     padding: 16px;
                     spacing: 12px;
-                    Text { text: "存储中心"; font-size: 18px; font-weight: 600; color: Palette.text; }
+                    Text { text: "存储中心"; font-size: Metrics.font-title; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
                     Text {
                         text: "这里显示真实的连接状态。云盘与 NAS 的归档尚未接入，因此没有归档记录。";
-                        font-size: 12px;
+                        font-size: Metrics.font-small;
+                        font-family: Typography.font-family;
                         color: Palette.muted;
                         wrap: word-wrap;
                     }
@@ -1348,7 +1400,8 @@ export component AppWindow inherits Window {
                         spacing: 8px;
                         Text {
                             text: "NAS 文件夹";
-                            font-size: 13px;
+                            font-size: Metrics.font-body;
+                            font-family: Typography.font-family;
                             color: Palette.text;
                             vertical-alignment: center;
                         }
@@ -1364,7 +1417,8 @@ export component AppWindow inherits Window {
                                 padding-right: 10px;
                                 nas-input := TextInput {
                                     text: root.nas-folder;
-                                    font-size: 13px;
+                                    font-size: Metrics.font-body;
+                                    font-family: Typography.font-family;
                                     color: Palette.text;
                                     vertical-alignment: center;
                                 }
@@ -1379,14 +1433,14 @@ export component AppWindow inherits Window {
                     Rectangle {
                         vertical-stretch: 1;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         VerticalLayout {
                             padding: 14px;
                             spacing: 6px;
-                            Text { text: "归档记录"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                            Text { text: "暂无归档记录。"; font-size: 12px; color: Palette.muted; }
+                            Text { text: "归档记录"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
+                            Text { text: "暂无归档记录。"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; }
                             Rectangle { vertical-stretch: 1; }
                         }
                     }
@@ -1400,14 +1454,14 @@ export component AppWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 3;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         VerticalLayout {
                             padding: 16px;
                             spacing: 6px;
-                            Text { text: ".LADONignore · 敏感资源保护"; font-size: 15px; font-weight: 600; color: Palette.text; }
-                            Text { text: "列出的路径不会被发送到外部存储或 AI；本地历史仍然保留。"; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
+                            Text { text: ".LADONignore · 敏感资源保护"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
+                            Text { text: "列出的路径不会被发送到外部存储或 AI；本地历史仍然保留。"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; wrap: word-wrap; }
                             Rectangle {
                                 vertical-stretch: 1;
                                 background: Palette.chip;
@@ -1415,13 +1469,13 @@ export component AppWindow inherits Window {
                                 VerticalLayout {
                                     padding: 14px;
                                     spacing: 6px;
-                                    Text { text: "1   # 敏感资源"; font-family: "Consolas"; font-size: 13px; color: Palette.muted; }
-                                    Text { text: "2   *.key"; font-family: "Consolas"; font-size: 13px; color: Palette.text; }
-                                    Text { text: "3   *.pem"; font-family: "Consolas"; font-size: 13px; color: Palette.text; }
-                                    Text { text: "4   .env"; font-family: "Consolas"; font-size: 13px; color: Palette.text; }
-                                    Text { text: "5   secrets/"; font-family: "Consolas"; font-size: 13px; color: Palette.text; }
-                                    Text { text: "6   **/*.p12"; font-family: "Consolas"; font-size: 13px; color: Palette.text; }
-                                    Text { text: "7   # 个人笔记 · 不向外传输"; font-family: "Consolas"; font-size: 13px; color: Palette.muted; }
+                                    Text { text: "1   # 敏感资源"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.muted; }
+                                    Text { text: "2   *.key"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.text; }
+                                    Text { text: "3   *.pem"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.text; }
+                                    Text { text: "4   .env"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.text; }
+                                    Text { text: "5   secrets/"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.text; }
+                                    Text { text: "6   **/*.p12"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.text; }
+                                    Text { text: "7   # 个人笔记 · 不向外传输"; font-family: Typography.font-mono; font-size: Metrics.font-small; color: Palette.muted; }
                                     Rectangle { vertical-stretch: 1; }
                                 }
                             }
@@ -1430,21 +1484,21 @@ export component AppWindow inherits Window {
                     Rectangle {
                         width: 300px;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         VerticalLayout {
                             padding: 16px;
                             spacing: 10px;
-                            Text { text: "规则测试"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                            Text { text: "测试路径"; font-size: 12px; color: Palette.muted; }
+                            Text { text: "规则测试"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
+                            Text { text: "测试路径"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; }
                             Rectangle {
                                 height: 30px;
                                 border-radius: 8px;
                                 border-width: 1px;
                                 border-color: Palette.line;
                                 background: Palette.bg;
-                                Text { x: 10px; height: 100%; text: "product-brief-client-data.xlsx"; font-size: 12px; color: Palette.text; vertical-alignment: center; }
+                                Text { x: 10px; height: 100%; text: "product-brief-client-data.xlsx"; font-size: Metrics.font-small; font-family: Typography.font-mono; color: Palette.text; vertical-alignment: center; }
                             }
                             Rectangle {
                                 height: 52px;
@@ -1452,11 +1506,11 @@ export component AppWindow inherits Window {
                                 background: Palette.removed-bg;
                                 VerticalLayout {
                                     padding: 10px;
-                                    Text { text: "已阻止 · 外部传输"; font-size: 12px; font-weight: 600; color: Palette.removed-text; }
+                                    Text { text: "已阻止 · 外部传输"; font-size: Metrics.font-small; font-family: Typography.font-family; font-weight: 600; color: Palette.removed-text; }
                                 }
                             }
-                            Text { text: "本地历史：允许"; font-size: 12px; color: Palette.state-text; }
-                            Text { text: "AI 嵌入：禁止"; font-size: 12px; color: Palette.state-text; }
+                            Text { text: "本地历史：允许"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.state-text; }
+                            Text { text: "AI 嵌入：禁止"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.state-text; }
                             Rectangle { vertical-stretch: 1; }
                             Btn { label: "查看被阻止文件"; disabled: true; }
                         }
@@ -1481,7 +1535,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             vertical-stretch: 1;
                             background: Palette.surface;
-                            border-radius: 10px;
+                            border-radius: Metrics.card-radius;
                             border-width: 1px;
                             border-color: Palette.line;
                             VerticalLayout {
@@ -1489,21 +1543,24 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 Text {
                                     text: root.history-title;
-                                    font-size: 15px;
+                                    font-size: Metrics.font-body;
+                                    font-family: Typography.font-family;
                                     font-weight: 600;
                                     color: Palette.text;
                                     wrap: word-wrap;
                                 }
                                 Text {
                                     text: root.chain-text;
-                                    font-size: 12px;
+                                    font-size: Metrics.font-small;
+                                    font-family: Typography.font-family;
                                     color: Palette.state-text;
                                     wrap: word-wrap;
                                 }
                                 Text {
                                     visible: root.history-note != "";
                                     text: root.history-note;
-                                    font-size: 12px;
+                                    font-size: Metrics.font-small;
+                                    font-family: Typography.font-family;
                                     color: Palette.muted;
                                     wrap: word-wrap;
                                 }
@@ -1513,7 +1570,7 @@ export component AppWindow inherits Window {
                                         spacing: 8px;
                                         for version[index] in root.versions : Rectangle {
                                             background: Palette.surface;
-                                            border-radius: 10px;
+                                            border-radius: Metrics.card-radius;
                                             border-width: 1px;
                                             border-color: version.current ? Palette.accent : Palette.line;
                                             VerticalLayout {
@@ -1521,15 +1578,15 @@ export component AppWindow inherits Window {
                                                 spacing: 4px;
                                                 HorizontalLayout {
                                                     spacing: 8px;
-                                                    Text { text: version.label; font-size: 13px; color: Palette.text; font-weight: 600; vertical-alignment: center; }
+                                                    Text { text: version.label; font-size: Metrics.font-body; font-family: Typography.font-family; color: Palette.text; font-weight: 600; vertical-alignment: center; }
                                                     Pill { label: "当前版本"; visible: version.current; tint: Palette.sensitive; fill: Palette.sensitive-bg; }
                                                     Rectangle { horizontal-stretch: 1; }
-                                                    Text { text: version.time-text; font-size: 11px; color: Palette.muted; horizontal-alignment: right; vertical-alignment: center; }
+                                                    Text { text: version.time-text; font-size: Metrics.font-small; font-family: Typography.font-mono; color: Palette.muted; horizontal-alignment: right; vertical-alignment: center; }
                                                 }
-                                                Text { text: version.actor + " · " + version.reason; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
-                                                Text { text: version.size-text + " · " + version.sections-text; font-size: 12px; color: Palette.text; wrap: word-wrap; }
-                                                Text { text: version.hash-short; font-size: 11px; color: Palette.muted; font-family: "Consolas"; }
-                                                Text { text: version.availability-text; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
+                                                Text { text: version.actor + " · " + version.reason; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; wrap: word-wrap; }
+                                                Text { text: version.size-text + " · " + version.sections-text; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.text; wrap: word-wrap; }
+                                                Text { text: version.hash-short; font-size: Metrics.font-small; font-family: Typography.font-mono; color: Palette.muted; }
+                                                Text { text: version.availability-text; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; wrap: word-wrap; }
                                                 HorizontalLayout {
                                                     Btn {
                                                         small: true;
@@ -1571,7 +1628,7 @@ export component AppWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         background: Palette.surface;
-                        border-radius: 10px;
+                        border-radius: Metrics.card-radius;
                         border-width: 1px;
                         border-color: Palette.line;
                         VerticalLayout {
@@ -1579,16 +1636,18 @@ export component AppWindow inherits Window {
                             spacing: 6px;
                             Text {
                                 text: root.diff-title == "" ? "选择“与上一版比较”查看差异。" : root.diff-title;
-                                font-size: 14px;
+                                font-size: Metrics.font-body;
+                                font-family: Typography.font-family;
                                 font-weight: 600;
                                 color: Palette.text;
                                 wrap: word-wrap;
                             }
-                            Text { text: root.diff-totals; font-size: 12px; color: Palette.muted; }
+                            Text { text: root.diff-totals; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; }
                             Text {
                                 visible: root.diff-note != "";
                                 text: root.diff-note;
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 color: Palette.danger;
                                 wrap: word-wrap;
                             }
@@ -1603,7 +1662,8 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: line.old-no;
                                             width: 48px;
-                                            font-size: 12px;
+                                            font-size: Metrics.font-small;
+                                            font-family: Typography.font-mono;
                                             color: Palette.muted;
                                             horizontal-alignment: right;
                                             vertical-alignment: center;
@@ -1611,14 +1671,16 @@ export component AppWindow inherits Window {
                                         Text {
                                             text: line.new-no;
                                             width: 48px;
-                                            font-size: 12px;
+                                            font-size: Metrics.font-small;
+                                            font-family: Typography.font-mono;
                                             color: Palette.muted;
                                             horizontal-alignment: right;
                                             vertical-alignment: center;
                                         }
                                         Text {
                                             text: line.kind == 1 ? "+ " + line.text : (line.kind == 2 ? "− " + line.text : (line.kind == 3 ? "…" : "  " + line.text));
-                                            font-size: 12px;
+                                            font-size: Metrics.font-small;
+                                            font-family: Typography.font-family;
                                             color: line.kind == 1 ? Palette.added-text : (line.kind == 2 ? Palette.removed-text : (line.kind == 3 ? Palette.muted : Palette.text));
                                             vertical-alignment: center;
                                             overflow: elide;
@@ -1634,7 +1696,7 @@ export component AppWindow inherits Window {
 
             // Bottom dock: AI and team chat, status line, input row.
             Rectangle {
-                height: root.chat-open ? 300px : 50px;
+                height: root.chat-open ? 300px : Metrics.dock-min-height;
                 background: Palette.dock;
                 animate height { duration: 180ms; }
 
@@ -1657,7 +1719,7 @@ export component AppWindow inherits Window {
                             Rectangle {
                                 vertical-stretch: 1;
                                 background: Palette.surface;
-                                border-radius: 10px;
+                                border-radius: Metrics.card-radius;
                                 border-width: 1px;
                                 border-color: Palette.dock-line;
                                 clip: true;
@@ -1701,7 +1763,8 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.status;
                                 color: root.status-error ? Palette.danger : Palette.status;
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 vertical-alignment: center;
                                 overflow: elide;
                                 horizontal-stretch: 1;
@@ -1709,7 +1772,8 @@ export component AppWindow inherits Window {
                             Text {
                                 visible: root.busy;
                                 text: "处理中…";
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 color: Palette.state-text;
                                 vertical-alignment: center;
                             }
@@ -1718,14 +1782,16 @@ export component AppWindow inherits Window {
                             Text {
                                 visible: root.truncated && root.page == 0 && root.section == 0;
                                 text: "仅显示前 5000 项，文件夹中还有更多项目。";
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 color: Palette.state-text;
                                 vertical-alignment: center;
                             }
                             Text {
                                 visible: root.worker-stopped;
                                 text: "后台服务已停止，请关闭并重新打开应用。";
-                                font-size: 12px;
+                                font-size: Metrics.font-small;
+                                font-family: Typography.font-family;
                                 color: Palette.danger;
                                 vertical-alignment: center;
                             }
@@ -1757,7 +1823,8 @@ export component AppWindow inherits Window {
                                     padding-right: 12px;
                                     Text {
                                         text: "向 AI 或成员发送消息…";
-                                        font-size: 12px;
+                                        font-size: Metrics.font-small;
+                                        font-family: Typography.font-family;
                                         color: Palette.header-text;
                                         vertical-alignment: center;
                                         overflow: elide;
@@ -1783,9 +1850,9 @@ export component AppWindow inherits Window {
         hover-panel := Rectangle {
             visible: root.sidebar-collapsed && (side-list.hovered || hover-list.hovered);
             x: 0px;
-            y: 92px;
-            width: 238px;
-            height: root.height - 92px - 50px;
+            y: Metrics.titlebar-height + Metrics.tabs-height + Metrics.location-height;
+            width: Metrics.sidebar-width;
+            height: root.height - Metrics.titlebar-height - Metrics.tabs-height - Metrics.location-height - Metrics.dock-min-height;
             background: Palette.side;
             drop-shadow-blur: 16px;
             drop-shadow-color: #1f2a2228;
@@ -1796,6 +1863,7 @@ export component AppWindow inherits Window {
                 height: 100%;
                 labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "云盘存储", "版本历史", "LADON Ignore"];
                 glyphs: ["此", "快", "文", "搜", "任", "F", "云", "历", "I"];
+                tooltips: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "云盘存储", "版本历史", "LADON Ignore"];
                 active: root.page == 1 ? 7 : (root.page == 2 ? 0 : root.nav-index);
                 expanded: true;
                 history-ok: root.history-available;
@@ -1807,11 +1875,11 @@ export component AppWindow inherits Window {
         ctx-menu := Rectangle {
             visible: root.menu-open && root.page == 0 && root.section == 0;
             x: root.width - 548px;
-            y: 190px + (root.menu-row + 1) * 40px;
+            y: Metrics.titlebar-height + Metrics.tabs-height + Metrics.location-height + (root.menu-row + 1) * Metrics.row-height;
             width: 236px;
             height: 338px;
             background: Palette.surface;
-            border-radius: 10px;
+            border-radius: Metrics.card-radius;
             border-width: 1px;
             border-color: Palette.menu-line;
             drop-shadow-blur: 18px;
@@ -1822,6 +1890,7 @@ export component AppWindow inherits Window {
                 spacing: 1px;
                 MenuRow {
                     label: "打开";
+                    shortcut: "Enter";
                     disabled: root.selected < 0;
                     clicked => {
                         if (root.selected-is-folder) {
@@ -1832,10 +1901,11 @@ export component AppWindow inherits Window {
                         root.close-overlays();
                     }
                 }
-                MenuRow { label: "打开方式"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "复制"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "打开方式"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "复制"; shortcut: "Ctrl+C"; disabled: true; clicked => { root.close-overlays(); } }
                 MenuRow {
                     label: "重命名";
+                    shortcut: "F2";
                     disabled: root.selected < 0 || root.selected-tracked;
                     clicked => {
                         root.dialog-text = root.selected-name;
@@ -1843,9 +1913,10 @@ export component AppWindow inherits Window {
                         root.close-overlays();
                     }
                 }
-                MenuRow { label: "压缩为 ZIP"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "压缩为 ZIP"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
                 MenuRow {
                     label: "删除";
+                    shortcut: "Del";
                     disabled: root.selected < 0;
                     clicked => {
                         root.confirm-mode = 1;
@@ -1855,14 +1926,15 @@ export component AppWindow inherits Window {
                 Rectangle { height: 9px; }
                 MenuRow {
                     label: "查看完整历史";
+                    shortcut: "Ctrl+H";
                     disabled: root.selected < 0 || !root.selected-tracked || root.selected-is-folder;
                     clicked => { root.open-history(); root.close-overlays(); }
                 }
-                MenuRow { label: "文档任务"; clicked => { root.section = 1; root.nav-index = 4; root.close-overlays(); } }
-                MenuRow { label: "AI 标签"; clicked => { root.tag-open = true; root.menu-open = false; } }
-                MenuRow { label: "添加到敏感文件"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "文档任务"; shortcut: "Ctrl+T"; clicked => { root.section = 1; root.nav-index = 4; root.close-overlays(); } }
+                MenuRow { label: "AI 标签"; shortcut: "Ctrl+Shift+T"; clicked => { root.tag-open = true; root.menu-open = false; } }
+                MenuRow { label: "添加到敏感文件"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
                 Rectangle { height: 9px; }
-                MenuRow { label: "Windows 传统菜单"; clicked => { root.menu-open = false; root.classic-open = true; } }
+                MenuRow { label: "Windows 传统菜单"; shortcut: "Shift+F10"; clicked => { root.menu-open = false; root.classic-open = true; } }
             }
         }
 
@@ -1870,11 +1942,11 @@ export component AppWindow inherits Window {
         classic-menu := Rectangle {
             visible: root.classic-open && root.page == 0 && root.section == 0;
             x: root.width - 548px;
-            y: 190px + (root.menu-row + 1) * 40px;
+            y: Metrics.titlebar-height + Metrics.tabs-height + Metrics.location-height + (root.menu-row + 1) * Metrics.row-height;
             width: 236px;
             height: 252px;
             background: Palette.surface;
-            border-radius: 6px;
+            border-radius: 8px;
             border-width: 1px;
             border-color: Palette.menu-line;
             drop-shadow-blur: 14px;
@@ -1882,15 +1954,15 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 4px;
                 spacing: 1px;
-                MenuRow { label: "打开"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "打开方式"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "复制"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "重命名"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "压缩为 ZIP"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "删除"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "属性"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "打开"; shortcut: "Enter"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "打开方式"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "复制"; shortcut: "Ctrl+C"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "重命名"; shortcut: "F2"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "压缩为 ZIP"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "删除"; shortcut: "Del"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "属性"; shortcut: "Alt+Enter"; disabled: true; clicked => { root.close-overlays(); } }
                 Rectangle { height: 9px; }
-                MenuRow { label: "显示更多选项"; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "显示更多选项"; shortcut: "Shift+F10"; disabled: true; clicked => { root.close-overlays(); } }
             }
         }
 
@@ -1898,7 +1970,7 @@ export component AppWindow inherits Window {
         tenant-menu := Rectangle {
             visible: root.tenant-open;
             x: root.width - 292px;
-            y: 50px;
+            y: Metrics.titlebar-height + Metrics.tabs-height;
             width: 280px;
             height: 236px;
             background: Palette.surface;
@@ -1911,9 +1983,9 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 10px;
                 spacing: 2px;
-                Text { text: "切换工作空间"; font-size: 11px; color: Palette.header-text; height: 22px; vertical-alignment: center; }
-                MenuRow { label: "个人 · 当前"; disabled: true; clicked => { root.close-overlays(); } }
-                MenuRow { label: "Research Team"; disabled: true; clicked => { root.close-overlays(); } }
+                Text { text: "切换工作空间"; font-size: 11px; font-family: Typography.font-family; color: Palette.header-text; height: 22px; vertical-alignment: center; }
+                MenuRow { label: "个人 · 当前"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
+                MenuRow { label: "Research Team"; shortcut: ""; disabled: true; clicked => { root.close-overlays(); } }
                 Rectangle { height: 9px; }
                 MenuRow { label: "成员与角色"; disabled: true; clicked => { root.close-overlays(); } }
                 MenuRow { label: "跨空间共享设置"; disabled: true; clicked => { root.close-overlays(); } }
@@ -1954,7 +2026,7 @@ export component AppWindow inherits Window {
         suggest-card := Rectangle {
             visible: root.suggest-open && !root.chat-open && root.page == 0 && root.section == 0;
             x: root.width - 352px;
-            y: root.height - 50px - 16px - 150px;
+            y: root.height - Metrics.dock-min-height - 16px - 150px;
             width: 330px;
             height: 150px;
             background: Palette.toast-bg;
@@ -1966,14 +2038,15 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 14px;
                 spacing: 8px;
-                Text { text: "发现一个需要审阅的变更"; font-size: 14px; font-weight: 600; color: Palette.toast-text; }
+                Text { text: "发现一个需要审阅的变更"; font-size: Metrics.font-body; font-family: Typography.font-family; font-weight: 600; color: Palette.toast-text; }
                 Text {
                     text: "REQ-027 最近修改了要件，相关的 ST-032 测试尚未更新。";
-                    font-size: 12px;
+                    font-size: Metrics.font-body;
+                    font-family: Typography.font-family;
                     color: Palette.toast-text;
                     wrap: word-wrap;
                 }
-                Text { text: "证据：要件指纹变化 · 测试关系图 · 测试失败事件"; font-size: 11px; color: Palette.state-text; wrap: word-wrap; }
+                Text { text: "证据：要件指纹变化 · 测试关系图 · 测试失败事件"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.state-text; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
@@ -2003,8 +2076,8 @@ export component AppWindow inherits Window {
                 VerticalLayout {
                     padding: 20px;
                     spacing: 12px;
-                    Text { text: "AI 批量打标签"; font-size: 16px; font-weight: 600; color: Palette.text; }
-                    Text { text: "标签建议"; font-size: 12px; color: Palette.muted; }
+                    Text { text: "AI 批量打标签"; font-size: Metrics.font-title; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
+                    Text { text: "标签建议"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; }
                     HorizontalLayout {
                         spacing: 8px;
                         Pill { label: "项目归档"; }
@@ -2013,7 +2086,7 @@ export component AppWindow inherits Window {
                         Pill { label: "含敏感内容"; tint: Palette.danger; fill: Palette.removed-bg; }
                         Rectangle { horizontal-stretch: 1; }
                     }
-                    Text { text: "自定义规则"; font-size: 12px; color: Palette.muted; }
+                    Text { text: "自定义规则"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; }
                     Rectangle {
                         height: 70px;
                         border-radius: 8px;
@@ -2025,12 +2098,13 @@ export component AppWindow inherits Window {
                             y: 8px;
                             width: 96%;
                             text: "根据文件名与正文生成标签，仅在本地分析。";
-                            font-size: 12px;
+                            font-size: Metrics.font-body;
+                            font-family: Typography.font-family;
                             color: Palette.text;
                             wrap: word-wrap;
                         }
                     }
-                    Text { text: "分析仅在本地进行，不会上传文件内容。"; font-size: 11px; color: Palette.status; }
+                    Text { text: "分析仅在本地进行，不会上传文件内容。"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.status; }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 8px;
@@ -2084,14 +2158,16 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text {
                         text: root.name-mode == 1 ? "新建文件夹" : (root.name-mode == 2 ? "重命名" : (root.confirm-mode == 1 ? "移入回收站" : "恢复此版本"));
-                        font-size: 16px;
+                        font-size: Metrics.font-title;
+                        font-family: Typography.font-family;
                         font-weight: 600;
                         color: Palette.text;
                     }
                     Text {
                         visible: root.confirm-mode != 0;
                         text: root.confirm-mode == 1 ? ("将 " + root.selected-name + " 移入回收站。") : "将替换当前文件的内容，替换前会先保存当前文件的版本。";
-                        font-size: 13px;
+                        font-size: Metrics.font-body;
+                        font-family: Typography.font-family;
                         color: Palette.muted;
                         wrap: word-wrap;
                     }
@@ -2107,7 +2183,8 @@ export component AppWindow inherits Window {
                             padding-right: 10px;
                             dialog-input := TextInput {
                                 text <=> root.dialog-text;
-                                font-size: 13px;
+                                font-size: Metrics.font-body;
+                                font-family: Typography.font-family;
                                 color: Palette.text;
                                 vertical-alignment: center;
                                 accepted => { root.confirm-dialog(); }
@@ -2150,14 +2227,16 @@ export component AppWindow inherits Window {
                     spacing: 12px;
                     Text {
                         text: "LADON";
-                        font-size: 18px;
+                        font-size: Metrics.font-title;
+                        font-family: Typography.font-family;
                         font-weight: 600;
                         color: Palette.text;
                     }
-                    Text { text: "版本 0.0.2"; font-size: 12px; color: Palette.muted; }
+                    Text { text: "版本 0.0.2"; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.muted; }
                     Text {
                         text: "所有数据保存在本地工作区内，不会上传到外部服务。";
-                        font-size: 13px;
+                        font-size: Metrics.font-body;
+                        font-family: Typography.font-family;
                         color: Palette.text;
                         wrap: word-wrap;
                     }

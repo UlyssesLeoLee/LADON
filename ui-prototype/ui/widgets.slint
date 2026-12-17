@@ -1,15 +1,16 @@
 // Reusable controls shared by every page. Colours come from theme.slint only.
-import { Palette } from "theme.slint";
+import { Palette, Metrics, Typography } from "theme.slint";
 
 export component Btn inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
     in property <bool> disabled: false;
     in property <bool> small: false;
+    in property <bool> icon-only: false;
     callback clicked();
 
     height: root.small ? 28px : 34px;
-    min-width: root.small ? 56px : 76px;
+    min-width: root.icon-only ? 34px : (root.small ? 56px : 76px);
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
     border-color: Palette.line;
@@ -24,6 +25,7 @@ export component Btn inherits Rectangle {
         height: root.height;
         text: root.label;
         font-size: root.small ? 12px : 13px;
+        font-family: Typography.font-family;
         color: root.disabled ? Palette.header-text : (root.primary ? #ffffff : Palette.text);
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -44,7 +46,7 @@ export component Pill inherits Rectangle {
 
     height: 20px;
     width: caption.preferred-width + 14px;
-    border-radius: 10px;
+    border-radius: Metrics.chip-radius;
     border-width: 1px;
     border-color: Palette.chip-line;
     background: root.fill;
@@ -54,7 +56,8 @@ export component Pill inherits Rectangle {
         width: caption.preferred-width;
         height: root.height;
         text: root.label;
-        font-size: 11px;
+        font-size: Metrics.font-small;
+        font-family: Typography.font-family;
         color: root.tint;
         vertical-alignment: center;
     }
@@ -63,21 +66,38 @@ export component Pill inherits Rectangle {
 export component MenuRow inherits Rectangle {
     in property <string> label;
     in property <bool> disabled: false;
+    in property <string> shortcut: "";
     callback clicked();
 
-    height: 28px;
+    height: 30px;
     border-radius: 6px;
     background: (!root.disabled && touch.has-hover) ? Palette.menu-hover : transparent;
 
-    Text {
-        x: 10px;
-        width: root.width - 20px;
-        height: root.height;
-        text: root.label;
-        font-size: 13px;
-        color: root.disabled ? Palette.header-text : Palette.text;
-        vertical-alignment: center;
-        overflow: elide;
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 12px;
+        Text {
+            width: root.shortcut != "" ? root.width - 20px - 80px : root.width - 20px;
+            height: root.height;
+            text: root.label;
+            font-size: Metrics.font-body;
+            font-family: Typography.font-family;
+            color: root.disabled ? Palette.header-text : Palette.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            visible: root.shortcut != "";
+            width: 70px;
+            height: root.height;
+            text: root.shortcut;
+            font-size: Metrics.font-small;
+            font-family: Typography.font-mono;
+            color: Palette.muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
     }
 
     touch := TouchArea {
@@ -88,6 +108,90 @@ export component MenuRow inherits Rectangle {
     }
 }
 
+// Row hover actions for progressive disclosure (REQ-063)
+export component RowHoverActions inherits Rectangle {
+    in property <bool> can-open: true;
+    in property <bool> can-history: false;
+    in property <bool> can-tag: false;
+    in property <bool> can-sensitive: false;
+    in property <bool> is-folder: false;
+    in property <bool> is-tracked: false;
+    callback action-open();
+    callback action-history();
+    callback action-tag();
+    callback action-sensitive();
+
+    width: 0;
+    height: 36px;
+
+    // Animated width expansion on hover
+    property <bool> expanded: false;
+    property <int> target-width: expanded ? (12 + (can-open ? 28 : 0) + (can-history ? 28 : 0) + (can-tag ? 28 : 0) + (can-sensitive ? 28 : 0)) : 0;
+    animate width { duration: 180ms; easing: ease-out; }
+
+    HorizontalLayout {
+        spacing: 4px;
+        padding-right: 8px;
+        // Actions shown right-to-left
+        Btn {
+            visible: root.can-sensitive && root.expanded;
+            icon-only: true;
+            small: true;
+            label: "🔒";
+            clicked => { root.action-sensitive(); }
+        }
+        Btn {
+            visible: root.can-tag && root.expanded;
+            icon-only: true;
+            small: true;
+            label: "🏷️";
+            clicked => { root.action-tag(); }
+        }
+        Btn {
+            visible: root.can-history && root.expanded;
+            icon-only: true;
+            small: true;
+            label: "🕐";
+            clicked => { root.action-history(); }
+        }
+        Btn {
+            visible: root.can-open && root.expanded;
+            icon-only: true;
+            small: true;
+            label: root.is-folder ? "📂" : "📄";
+            clicked => { root.action-open(); }
+        }
+    }
+}
+
+// Tooltip component for progressive disclosure (REQ-063)
+export component Tooltip inherits Rectangle {
+    in property <string> text;
+    in property <length> anchor-x;
+    in property <length> anchor-y;
+    in property <bool> show: false;
+
+    width: tooltip-text.preferred-width + 16px;
+    height: tooltip-text.preferred-height + 10px;
+    max-width: 300px;
+    background: Palette.text;
+    border-radius: 6px;
+    x: root.anchor-x - root.width / 2;
+    y: root.anchor-y - root.height - 8px;
+    visible: root.show;
+
+    tooltip-text := Text {
+        x: 8px;
+        y: 5px;
+        width: root.width - 16px;
+        text: root.text;
+        font-size: Metrics.font-small;
+        font-family: Typography.font-family;
+        color: #ffffff;
+        wrap: word-wrap;
+    }
+}
+
 // One sidebar entry. Visual only; NavList handles pointer input for the whole column.
 component NavRow inherits Rectangle {
     in property <string> label;
@@ -95,37 +199,46 @@ component NavRow inherits Rectangle {
     in property <bool> active: false;
     in property <bool> disabled: false;
     in property <bool> compact: false;
+    in property <string> tooltip: "";
 
-    height: 40px;
-    border-radius: 11px;
+    height: Metrics.nav-height;
+    border-radius: Metrics.nav-radius;
     background: root.active ? Palette.nav-active : transparent;
 
     Rectangle {
         visible: root.compact;
-        x: (root.width - 30px) / 2;
-        y: 5px;
-        width: 30px;
-        height: 30px;
-        border-radius: 15px;
+        x: (root.width - 36px) / 2;
+        y: (root.height - 36px) / 2;
+        width: 36px;
+        height: 36px;
+        border-radius: 18px;
         background: root.active ? Palette.accent : Palette.chip;
         Text {
             x: 0px;
-            width: 30px;
-            height: 30px;
+            width: 36px;
+            height: 36px;
             text: root.glyph;
-            font-size: 12px;
+            font-size: 13px;
             color: root.active ? #ffffff : Palette.nav-text;
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+        // Tooltip on hover in compact mode (REQ-063)
+        tooltip := Tooltip {
+            show: root.compact && root.tooltip != "" && touch.has-hover;
+            text: root.tooltip;
+            anchor-x: root.width + 8px;
+            anchor-y: root.height / 2;
+        }
+        touch := TouchArea { width: 36px; height: 36px; }
     }
 
     Rectangle {
         visible: root.active && !root.compact;
         x: 0px;
-        y: 10px;
+        y: (root.height - 24px) / 2;
         width: 3px;
-        height: 20px;
+        height: 24px;
         border-radius: 2px;
         background: Palette.accent;
     }
@@ -136,7 +249,8 @@ component NavRow inherits Rectangle {
         width: root.width - 22px;
         height: root.height;
         text: root.label;
-        font-size: 13px;
+        font-size: Metrics.font-body;
+        font-family: Typography.font-family;
         font-weight: root.active ? 600 : 400;
         color: root.disabled ? Palette.header-text : (root.active ? Palette.nav-active-text : Palette.nav-text);
         vertical-alignment: center;
@@ -144,10 +258,11 @@ component NavRow inherits Rectangle {
     }
 }
 
-// The sidebar column (or its hover flyout). Rows are 40px high with 4px gaps from 8px down.
+// The sidebar column (or its hover flyout). Rows are nav-height with 4px gaps from 8px down.
 export component NavList inherits Rectangle {
     in property <[string]> labels;
     in property <[string]> glyphs;
+    in property <[string]> tooltips: []; // REQ-063: tooltips for compact mode
     in property <int> active: 1;
     in property <bool> expanded: true;
     in property <bool> history-ok: true;
@@ -158,21 +273,22 @@ export component NavList inherits Rectangle {
 
     for entry[index] in root.labels : NavRow {
         x: 8px;
-        y: 8px + index * 44px;
+        y: 8px + index * (Metrics.nav-height + 4px);
         width: root.width - 16px;
         label: entry;
         glyph: root.glyphs[index];
         compact: !root.expanded;
         active: root.active == index;
         disabled: index == 6 && !root.history-ok;
+        tooltip: index < root.tooltips.length ? root.tooltips[index] : "";
     }
 
     touch := TouchArea {
         width: root.width;
         height: root.height;
         clicked => {
-            if (self.mouse-y >= 8px && floor((self.mouse-y - 8px) / 44px) < root.labels.length) {
-                root.picked(floor((self.mouse-y - 8px) / 44px));
+            if (self.mouse-y >= 8px && floor((self.mouse-y - 8px) / (Metrics.nav-height + 4px)) < root.labels.length) {
+                root.picked(floor((self.mouse-y - 8px) / (Metrics.nav-height + 4px)));
             }
         }
     }
@@ -188,15 +304,15 @@ export component ChatLine inherits Rectangle {
         spacing: 4px;
         HorizontalLayout {
             spacing: 6px;
-            Text { text: root.who; font-size: 12px; font-weight: 600; color: Palette.text; }
-            Text { text: root.at; font-size: 11px; color: Palette.status; }
+            Text { text: root.who; font-size: Metrics.font-small; font-family: Typography.font-family; font-weight: 600; color: Palette.text; }
+            Text { text: root.at; font-size: Metrics.font-small; font-family: Typography.font-family; color: Palette.status; }
         }
         Rectangle {
             border-radius: 10px;
             background: Palette.msg;
             VerticalLayout {
                 padding: 9px;
-                Text { text: root.body; font-size: 13px; color: Palette.text; wrap: word-wrap; }
+                Text { text: root.body; font-size: Metrics.font-body; font-family: Typography.font-family; color: Palette.text; wrap: word-wrap; }
             }
         }
     }
