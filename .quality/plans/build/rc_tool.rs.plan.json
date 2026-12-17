@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "source": "build/rc_tool.rs",
+  "baseline_source_sha256": "40bd47a4713d5dd816eb12fb7084202d51c9df72d3142872dbef06d66ecc12b1",
+  "prepared_branch": "fix/compile-errors",
+  "technical_design": ".quality/docs/build/rc_tool.rs.md",
+  "test_design": ".quality/test-design/build/rc_tool.rs.test.md",
+  "prepared_technical_design_sha256": "a7416ed99bed1f2aa1f858792c6187c18c09ff79b7391009f64dc0a950cb2faa",
+  "prepared_test_design_sha256": "80a70c80c44f3eb6a3eea685cc4f537a3eb641f82f6c1e84b869fbe3e3db5147",
+  "prepared_related_design_sha256": {}
+}

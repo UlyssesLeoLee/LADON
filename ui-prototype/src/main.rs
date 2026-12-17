@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 
-use ladon_ui_prototype::{app, model};
+use ladon_ui_prototype::{app, fileicon, model};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 slint::slint! {
@@ -354,6 +354,43 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             ui.set_diff_totals("".into());
             ui.set_diff_note(app::diff_block_message(reason).into());
             ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
+        }
+        app::Reply::RestorePlan {
+            file_path,
+            target_version,
+            target_version_id: _,
+            current_version,
+            target_exists,
+            hash_changed,
+            diff_preview,
+            changed_sections,
+            requires_approval: _,
+            authorization_valid,
+            authorization_message,
+        } => {
+            // Show restore plan preview in the diff panel
+            ui.set_diff_title(format!("恢复预览：{} → v{}", file_path, target_version).into());
+            let sections_text = if changed_sections.is_empty() {
+                "—".to_string()
+            } else {
+                changed_sections.join("、")
+            };
+            let auth_text = if authorization_valid {
+                "授权：有效".to_string()
+            } else {
+                format!("授权：无效 ({})", authorization_message.unwrap_or_else(|| "未知原因".to_string()))
+            };
+            ui.set_diff_totals(format!("当前版本：v{} | 目标版本：v{} | 目标存在：{} | 内容变化：{}", current_version, target_version, target_exists, if hash_changed { "是" } else { "否" }).into());
+            ui.set_diff_note(format!("变更段落：{} · {}", sections_text, auth_text).into());
+            
+            // If diff preview is available, show it
+            if let Some((current_text, target_text)) = diff_preview {
+                let diff = model::diff_lines(&current_text, &target_text, app::DIFF_MAX_LINES, app::DIFF_TIMEOUT);
+                let lines: Vec<DiffItem> = diff.lines.iter().map(diff_item).collect();
+                ui.set_diff_lines(ModelRc::new(VecModel::from(lines)));
+            } else {
+                ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
+            }
         }
         app::Reply::FileOpened { .. } => set_status(ui, "已用关联程序打开", false),
         app::Reply::Created { .. } => {
@@ -797,7 +834,29 @@ fn can_record(row: &model::BrowseRow) -> bool {
     !row.is_directory && !row.is_link && (row.tracked || row.status_text == UNTRACKED_STATUS)
 }
 
+thread_local! {
+    static ICON_CACHE: RefCell<fileicon::IconCache> = RefCell::new(fileicon::IconCache::new());
+}
+
+fn row_slint_icon(row: &model::BrowseRow) -> (slint::Image, bool) {
+    ICON_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        match cache.get_or_fetch(&row.name, row.is_directory) {
+            Some(px) => {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    &px.rgba,
+                    px.width,
+                    px.height,
+                );
+                (slint::Image::from_rgba8(buf), true)
+            }
+            None => (slint::Image::default(), false),
+        }
+    })
+}
+
 fn file_item(row: &model::BrowseRow) -> FileItem {
+    let (icon, has_icon) = row_slint_icon(row);
     FileItem {
         name: row.name.as_str().into(),
         relative_path: row.relative_path.as_str().into(),
@@ -808,6 +867,8 @@ fn file_item(row: &model::BrowseRow) -> FileItem {
         size_text: row.size_text.as_str().into(),
         modified_text: row.modified_text.as_str().into(),
         status_text: row.status_text.as_str().into(),
+        icon,
+        has_icon,
     }
 }
 

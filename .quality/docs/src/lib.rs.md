@@ -2,7 +2,7 @@
 
 Source: `src/lib.rs`
 
-Source-SHA256: `2d51ac3ed7673bc28f3fd94e4928bce73e4d913aab2f9959dc3c8d08b10828c0`
+Source-SHA256: `80712885ba7c22b25c89b547420ac42e5a9dc2263ddb91ea650514cad5a44412`
 
 ## Responsibility
 
@@ -37,3 +37,6 @@ The public modules are `archive`, `crypto`, `diff`, `engine`, `entry`, `google_o
 - `doctask_report` is declared. It is pure: it depends only on `doctask_model` and `nema`, and builds the Markdown and JSON audit reports and the `.NEMA` export; the command entry calls it and writes the returned text.
 - `mcp` is declared. It is pure: it depends only on `serde_json`, `std::io`, `std::future` and `std::pin`, and implements the JSON-RPC and MCP lifecycle layer of `ladon mcp-serve` over an awaitable `ToolHost` trait; `doctask_mcp` implements the host and is awaited from the command entry. It is the last declaration of the protocol chain that `doctask_mcp` builds on. Its contract is in `mcp.rs.md`.
 - `doctask_mcp` is declared. It depends on `mcp`, `engine`, `store`, `doctask_service`, `doctask_flow`, `doctask_store`, `doctask_outline` and `doctask_model`; the command entry calls its `serve` for `mcp-serve`, and its contract is in `doctask_mcp.rs.md`.
+
+## WP14-WP17 Exports
+- Exports `doctask_plan`, `winconsole`, `hermes`, and `console`.
