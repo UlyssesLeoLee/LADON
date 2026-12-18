@@ -3,7 +3,7 @@ use super::index::{HnswIndex, LexicalIndex, VectorChunk, LexicalChunk};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchFilters {
@@ -61,18 +61,18 @@ pub enum SearchMode {
 }
 
 pub struct HybridRanker {
-    vector_index: Arc<HnswIndex>,
-    lexical_index: Arc<LexicalIndex>,
+    vector_index: Arc<RwLock<HnswIndex>>,
+    lexical_index: Arc<RwLock<LexicalIndex>>,
     config: SearchConfig,
-    embedding_provider: Arc<dyn super::embedding::EmbeddingProvider + Send + Sync>,
+    embedding_provider: Box<dyn super::embedding::EmbeddingProvider>,
 }
 
 impl HybridRanker {
     pub fn new(
-        vector_index: Arc<HnswIndex>,
-        lexical_index: Arc<LexicalIndex>,
+        vector_index: Arc<RwLock<HnswIndex>>,
+        lexical_index: Arc<RwLock<LexicalIndex>>,
         config: SearchConfig,
-        embedding_provider: Arc<dyn super::embedding::EmbeddingProvider + Send + Sync>,
+        embedding_provider: Box<dyn super::embedding::EmbeddingProvider>,
     ) -> Self {
         Self {
             vector_index,
@@ -107,11 +107,9 @@ impl HybridRanker {
             Vec::new()
         };
 
-        let mode_clone = mode.clone();
-        let combined = self.combine_results(semantic_results, lexical_results, alpha, mode, &filters)?;
+        let combined = self.combine_results(semantic_results, lexical_results, alpha, mode.clone(), &filters)?;
         
-        let filtered_results = self.apply_filters(combined, &filters)?;
-        let mut results = filtered_results;
+        let mut results = self.apply_filters(combined, &filters)?;
         
         if rerank && self.config.enable_rerank_by_default {
             results = self.rerank_results(query, results, top_k).await?;
@@ -119,11 +117,12 @@ impl HybridRanker {
 
         results.truncate(top_k);
 
+        let total_hits = results.len();
         Ok(SearchResponse {
-            results: results.clone(),
-            total_hits: results.len(),
+            results,
+            total_hits,
             query: query.to_string(),
-            mode: mode_clone,
+            mode,
             alpha,
             took_ms: start.elapsed().as_millis() as u64,
         })
@@ -133,11 +132,11 @@ impl HybridRanker {
         let query_embedding = self.embedding_provider.embed(&[query.to_string()])?;
         let query_vec = &query_embedding.embeddings[0];
 
-        let results = self.vector_index.search(query_vec, top_k, None)?;
+        let results = self.vector_index.read().unwrap().search(query_vec, top_k, None)?;
 
         let mut output = Vec::new();
         for (id, score) in results {
-            if let Some(chunk) = self.vector_index.get_chunk(&id) {
+            if let Some(chunk) = self.vector_index.read().unwrap().get_chunk(&id) {
                 output.push((id, score, chunk));
             }
         }
@@ -146,11 +145,11 @@ impl HybridRanker {
     }
 
     fn lexical_search(&self, query: &str, top_k: usize) -> Result<Vec<(String, f32, LexicalChunk)>> {
-        let results = self.lexical_index.search(query, top_k)?;
+        let results = self.lexical_index.read().unwrap().search(query, top_k)?;
 
         let mut output = Vec::new();
         for (id, score) in results {
-            if let Some(chunk) = self.lexical_index.get_chunk(&id) {
+            if let Some(chunk) = self.lexical_index.read().unwrap().get_chunk(&id) {
                 output.push((id, score, chunk));
             }
         }
@@ -278,7 +277,7 @@ impl HybridRanker {
         Ok(results)
     }
 
-    async fn rerank_results(&self, query: &str, mut results: Vec<SearchResult>, top_k: usize) -> Result<Vec<SearchResult>> {
+    async fn rerank_results(&self, _query: &str, mut results: Vec<SearchResult>, _top_k: usize) -> Result<Vec<SearchResult>> {
         if results.is_empty() {
             return Ok(results);
         }
@@ -350,7 +349,8 @@ impl HybridRanker {
         
         let query = match (request.file_id, request.content) {
             (Some(file_id), _) => {
-                let chunks = self.vector_index.get_chunks_by_file(&file_id);
+                let guard = self.vector_index.read().map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
+                let chunks = guard.get_chunks_by_file(&file_id);
                 if let Some(chunk) = chunks.first() {
                     chunk.content.clone()
                 } else {
@@ -389,7 +389,7 @@ impl HybridRanker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{DistanceMetric, VectorIndexConfig};
+    use crate::mcp_file_discovery::config::{DistanceMetric, VectorIndexConfig};
     use tempfile::tempdir;
 
     #[test]

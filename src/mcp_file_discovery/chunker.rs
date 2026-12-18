@@ -101,9 +101,11 @@ impl Chunker {
                 chunks.push(chunk);
                 
                 let overlap_lines = self.get_overlap_lines(&current_chunk);
-                current_chunk = overlap_lines.clone();
-                current_start_line = line_num.saturating_sub(overlap_lines.lines().count());
-                current_start_byte = byte_offset.saturating_sub(overlap_lines.len());
+                let overlap_line_count = overlap_lines.lines().count();
+                let overlap_byte_count = overlap_lines.len();
+                current_chunk = overlap_lines;
+                current_start_line = line_num.saturating_sub(overlap_line_count);
+                current_start_byte = byte_offset.saturating_sub(overlap_byte_count);
                 chunk_index += 1;
             }
             

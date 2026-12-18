@@ -1,11 +1,10 @@
 use super::config::{RerankerConfig, RerankerProviderType};
 use super::search::SearchResult;
 use anyhow::{Context, Result};
-use reqwest::Client;
+use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Arc;
-use tokenizers::Tokenizer;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RerankOutput {
@@ -13,107 +12,307 @@ pub struct RerankOutput {
     pub model_name: String,
 }
 
-pub trait Reranker: Send + Sync {
+pub trait Reranker {
     fn rerank(&self, query: &str, documents: &[String]) -> Result<RerankOutput>;
     fn model_name(&self) -> &str;
 }
 
-// Simplified stub implementation for LocalCrossEncoderReranker
-// Actual ONNX inference will be implemented when ort API stabilizes
-pub struct LocalCrossEncoderReranker {
+// Fallback provider that returns an error when ONNX is not enabled
+pub struct DisabledReranker {
     config: RerankerConfig,
-    tokenizer: Tokenizer,
 }
 
-// SAFETY: Tokenizer uses Arc internally and is thread-safe
-unsafe impl Send for LocalCrossEncoderReranker {}
-unsafe impl Sync for LocalCrossEncoderReranker {}
-
-impl LocalCrossEncoderReranker {
-    pub fn new(config: &RerankerConfig) -> Result<Self> {
-        let tokenizer_file = config
-            .local_model_path
-            .as_ref()
-            .context("local_model_path is required for LocalCrossEncoderReranker")?
-            .join("tokenizer.json");
-
-        let tokenizer = Tokenizer::from_file(&tokenizer_file)
-            .map_err(|e| anyhow::anyhow!("Failed to load tokenizer: {}", e))?;
-
-        Ok(Self {
-            config: config.clone(),
-            tokenizer,
-        })
-    }
-
-    fn tokenize_pairs(&self, query: &str, documents: &[String]) -> Result<(Vec<Vec<i64>>, Vec<Vec<i64>>)> {
-        let mut all_input_ids = Vec::new();
-        let mut all_attention_mask = Vec::new();
-        let max_len = self.config.max_seq_len;
-
-        for doc in documents {
-            let text = format!("{} [SEP] {}", query, doc);
-            let encoding = self
-                .tokenizer
-                .encode(text.as_str(), true)
-                .map_err(|e| anyhow::anyhow!("Failed to encode text: {}", e))?;
-            let mut ids = encoding.get_ids().to_vec();
-            let mut mask = encoding.get_attention_mask().to_vec();
-
-            if ids.len() > max_len {
-                ids.truncate(max_len);
-                mask.truncate(max_len);
-            } else {
-                let pad_len = max_len - ids.len();
-                ids.extend(std::iter::repeat(0).take(pad_len));
-                mask.extend(std::iter::repeat(0).take(pad_len));
-            }
-
-            all_input_ids.push(ids.iter().map(|&x| x as i64).collect());
-            all_attention_mask.push(mask.iter().map(|&x| x as i64).collect());
-        }
-
-        Ok((all_input_ids, all_attention_mask))
+impl DisabledReranker {
+    pub fn new(_config: &RerankerConfig) -> Result<Self> {
+        anyhow::bail!(
+            "ONNX reranker is disabled. Enable the 'onnx' feature to use LocalCrossEncoderReranker."
+        );
     }
 }
 
-impl Reranker for LocalCrossEncoderReranker {
-    fn rerank(&self, query: &str, documents: &[String]) -> Result<RerankOutput> {
-        if documents.is_empty() {
-            return Ok(RerankOutput {
-                scores: Vec::new(),
-                model_name: self.config.model_name.clone(),
-            });
-        }
-
-        // Return deterministic mock scores for testing
-        // Actual ONNX inference will be implemented when ort API stabilizes
-        let scores: Vec<f32> = documents
-            .iter()
-            .enumerate()
-            .map(|(i, doc)| {
-                // Simple heuristic: shorter docs and docs with query terms get higher scores
-                let query_terms: Vec<&str> = query.split_whitespace().collect();
-                let mut score = 1.0 / (1.0 + doc.len() as f32 / 100.0);
-                for term in query_terms {
-                    if doc.to_lowercase().contains(&term.to_lowercase()) {
-                        score += 0.1;
-                    }
-                }
-                score.min(1.0) - (i as f32 * 0.01)
-            })
-            .collect();
-
-        Ok(RerankOutput {
-            scores,
-            model_name: self.config.model_name.clone(),
-        })
+impl Reranker for DisabledReranker {
+    fn rerank(&self, _query: &str, _documents: &[String]) -> Result<RerankOutput> {
+        anyhow::bail!("ONNX reranker is disabled. Enable the 'onnx' feature.");
     }
 
     fn model_name(&self) -> &str {
         &self.config.model_name
     }
 }
+
+#[cfg(feature = "onnx")]
+mod onnx_impl {
+    use super::*;
+    use ndarray::Array2;
+    use ort::session::{Session, SessionBuilder, GraphOptimizationLevel, Environment};
+    use ort::value::Tensor;
+    use ort::inputs;
+    use tokenizers::Tokenizer;
+    use std::cell::RefCell;
+
+    pub struct LocalCrossEncoderReranker {
+        session: RefCell<Session>,
+        tokenizer: Tokenizer,
+        config: RerankerConfig,
+    }
+
+    impl LocalCrossEncoderReranker {
+        pub fn new(config: &RerankerConfig) -> Result<Self> {
+            let model_path = config
+                .local_model_path
+                .as_ref()
+                .context("local_model_path is required for LocalCrossEncoderReranker")?;
+
+            let model_file = model_path.join("model.onnx");
+            let tokenizer_file = model_path.join("tokenizer.json");
+
+            // Create ONNX Runtime environment
+            let env = Environment::builder()
+                .with_name("ladon-reranker")
+                .build()?;
+
+            let session = Session::builder(&env)?
+                .with_optimization_level(GraphOptimizationLevel::Level3)?
+                .with_intra_threads(num_cpus::get())?
+                .commit_from_file(&model_file)
+                .with_context(|| format!("Failed to load ONNX model from {:?}", model_file))?;
+
+            let tokenizer = Tokenizer::from_file(&tokenizer_file)
+                .map_err(|e| anyhow::anyhow!("Failed to load tokenizer from {:?}: {}", tokenizer_file, e))?;
+
+            Ok(Self {
+                session: RefCell::new(session),
+                tokenizer,
+                config: config.clone(),
+            })
+        }
+
+        fn tokenize_pairs(&self, query: &str, documents: &[String]) -> Result<(Vec<Vec<i64>>, Vec<Vec<i64>>)> {
+            let mut all_input_ids = Vec::new();
+            let mut all_attention_mask = Vec::new();
+            let max_len = self.config.max_seq_len;
+
+            for doc in documents {
+                let text = format!("{} [SEP] {}", query, doc);
+                let encoding = self
+                    .tokenizer
+                    .encode(text.as_str(), true)
+                    .map_err(|e| anyhow::anyhow!("Failed to encode text: {}", e))?;
+                let mut ids = encoding.get_ids().to_vec();
+                let mut mask = encoding.get_attention_mask().to_vec();
+
+                if ids.len() > max_len {
+                    ids.truncate(max_len);
+                    mask.truncate(max_len);
+                } else {
+                    let pad_len = max_len - ids.len();
+                    ids.extend(std::iter::repeat(0).take(pad_len));
+                    mask.extend(std::iter::repeat(0).take(pad_len));
+                }
+
+                all_input_ids.push(ids.iter().map(|&x| x as i64).collect());
+                all_attention_mask.push(mask.iter().map(|&x| x as i64).collect());
+            }
+
+            Ok((all_input_ids, all_attention_mask))
+        }
+    }
+
+    impl Reranker for LocalCrossEncoderReranker {
+        fn rerank(&mut self, query: &str, documents: &[String]) -> Result<RerankOutput> {
+            if documents.is_empty() {
+                return Ok(RerankOutput {
+                    scores: Vec::new(),
+                    model_name: self.config.model_name.clone(),
+                });
+            }
+
+            let (input_ids, attention_mask) = self.tokenize_pairs(query, documents)?;
+            let batch_size = documents.len();
+            let seq_len = self.config.max_seq_len;
+
+            let input_ids_flat: Vec<i64> = input_ids.iter().flatten().copied().collect();
+            let attention_mask_flat: Vec<i64> = attention_mask.iter().flatten().copied().collect();
+
+            let input_ids_array = Array2::from_shape_vec(
+                (batch_size, seq_len),
+                input_ids_flat,
+            )?;
+            let attention_mask_array = Array2::from_shape_vec(
+                (batch_size, seq_len),
+                attention_mask_flat,
+            )?;
+
+            // Create tensors for ort 2.0
+            let input_ids_tensor = Tensor::from_array(input_ids_array)?;
+            let attention_mask_tensor = Tensor::from_array(attention_mask_array)?;
+
+            // Run inference with ort 2.0 API (mutable session via RefCell)
+            let logits = {
+                let mut session = self.session.borrow_mut();
+                let outputs = session.run(inputs![
+                    "input_ids" => input_ids_tensor.view(),
+                    "attention_mask" => attention_mask_tensor.view()
+                ])?;
+
+                // Extract tensor data before dropping outputs (which holds reference to session)
+                let logits_value = outputs[0].try_extract_tensor::<f32>()
+                    .context("logits output not found")?;
+                let (shape, logits_slice) = logits_value;
+                let logits: Vec<f32> = logits_slice.to_vec();
+                // outputs and RefCell borrow are dropped here
+                logits
+            };
+
+            let scores: Vec<f32> = logits
+                .chunks(shape[1] as usize)
+                .map(|row| row[0])
+                .collect();
+
+            Ok(RerankOutput {
+                scores,
+                model_name: self.config.model_name.clone(),
+            })
+        }
+
+        fn model_name(&self) -> &str {
+            &self.config.model_name
+        }
+    }
+
+    pub struct CustomReranker {
+        session: RefCell<Session>,
+        tokenizer: Tokenizer,
+        config: RerankerConfig,
+    }
+
+    impl CustomReranker {
+        pub fn new(config: &RerankerConfig) -> Result<Self> {
+            let model_path = config
+                .local_model_path
+                .as_ref()
+                .context("local_model_path is required for CustomReranker")?;
+
+            let model_file = model_path.join("model.onnx");
+            let tokenizer_file = model_path.join("tokenizer.json");
+
+            // Create ONNX Runtime environment
+            let env = Environment::builder()
+                .with_name("ladon-custom-reranker")
+                .build()?;
+
+            let session = Session::builder(&env)?
+                .with_optimization_level(GraphOptimizationLevel::Level3)?
+                .with_intra_threads(num_cpus::get())?
+                .commit_from_file(&model_file)
+                .with_context(|| format!("Failed to load ONNX model from {:?}", model_file))?;
+
+            let tokenizer = Tokenizer::from_file(&tokenizer_file)
+                .map_err(|e| anyhow::anyhow!("Failed to load tokenizer from {:?}: {}", tokenizer_file, e))?;
+
+            Ok(Self {
+                session: RefCell::new(session),
+                tokenizer,
+                config: config.clone(),
+            })
+        }
+
+        fn tokenize_pairs(&self, query: &str, documents: &[String]) -> Result<(Vec<Vec<i64>>, Vec<Vec<i64>>)> {
+            let mut all_input_ids = Vec::new();
+            let mut all_attention_mask = Vec::new();
+            let max_len = self.config.max_seq_len;
+
+            for doc in documents {
+                let text = format!("{} [SEP] {}", query, doc);
+                let encoding = self
+                    .tokenizer
+                    .encode(text.as_str(), true)
+                    .map_err(|e| anyhow::anyhow!("Failed to encode text: {}", e))?;
+                let mut ids = encoding.get_ids().to_vec();
+                let mut mask = encoding.get_attention_mask().to_vec();
+
+                if ids.len() > max_len {
+                    ids.truncate(max_len);
+                    mask.truncate(max_len);
+                } else {
+                    let pad_len = max_len - ids.len();
+                    ids.extend(std::iter::repeat(0).take(pad_len));
+                    mask.extend(std::iter::repeat(0).take(pad_len));
+                }
+
+                all_input_ids.push(ids.iter().map(|&x| x as i64).collect());
+                all_attention_mask.push(mask.iter().map(|&x| x as i64).collect());
+            }
+
+            Ok((all_input_ids, all_attention_mask))
+        }
+    }
+
+    impl Reranker for CustomReranker {
+        fn rerank(&self, query: &str, documents: &[String]) -> Result<RerankOutput> {
+            if documents.is_empty() {
+                return Ok(RerankOutput {
+                    scores: Vec::new(),
+                    model_name: self.config.model_name.clone(),
+                });
+            }
+
+            let (input_ids, attention_mask) = self.tokenize_pairs(query, documents)?;
+            let batch_size = documents.len();
+            let seq_len = self.config.max_seq_len;
+
+            let input_ids_flat: Vec<i64> = input_ids.iter().flatten().copied().collect();
+            let attention_mask_flat: Vec<i64> = attention_mask.iter().flatten().copied().collect();
+
+            let input_ids_array = Array2::from_shape_vec(
+                (batch_size, seq_len),
+                input_ids_flat,
+            )?;
+            let attention_mask_array = Array2::from_shape_vec(
+                (batch_size, seq_len),
+                attention_mask_flat,
+            )?;
+
+            // Create tensors for ort 2.0
+            let input_ids_tensor = Tensor::from_array(input_ids_array)?;
+            let attention_mask_tensor = Tensor::from_array(attention_mask_array)?;
+
+            // Run inference with ort 2.0 API (mutable session via RefCell)
+            let logits = {
+                let mut session = self.session.borrow_mut();
+                let outputs = session.run(inputs![
+                    "input_ids" => input_ids_tensor.view(),
+                    "attention_mask" => attention_mask_tensor.view()
+                ])?;
+
+                // Extract tensor data before dropping outputs (which holds reference to session)
+                let logits_value = outputs[0].try_extract_tensor::<f32>()
+                    .context("logits output not found")?;
+                let (shape, logits_slice) = logits_value;
+                let logits: Vec<f32> = logits_slice.to_vec();
+                // outputs and RefCell borrow are dropped here
+                logits
+            };
+
+            let scores: Vec<f32> = logits
+                .chunks(shape[1] as usize)
+                .map(|row| row[0])
+                .collect();
+
+            Ok(RerankOutput {
+                scores,
+                model_name: self.config.model_name.clone(),
+            })
+        }
+
+        fn model_name(&self) -> &str {
+            &self.config.model_name
+        }
+    }
+}
+
+#[cfg(feature = "onnx")]
+pub use onnx_impl::{LocalCrossEncoderReranker, CustomReranker};
 
 #[derive(Deserialize)]
 struct RemoteRerankResponse {
@@ -126,13 +325,9 @@ pub struct LlmReranker {
     config: RerankerConfig,
 }
 
-// SAFETY: reqwest::Client is Send + Sync
-unsafe impl Send for LlmReranker {}
-unsafe impl Sync for LlmReranker {}
-
 impl LlmReranker {
     pub fn new(config: &RerankerConfig) -> Result<Self> {
-        let api_base = config
+        let _api_base = config
             .remote_api_base
             .as_ref()
             .context("remote_api_base is required for LlmReranker")?;
@@ -193,8 +388,8 @@ impl Reranker for LlmReranker {
             "max_tokens": 100,
         });
 
-        let client = reqwest::blocking::Client::new();
-        let response = client
+        let response = self
+            .client
             .post(&url)
             .json(&request_body)
             .send()?
@@ -220,58 +415,26 @@ impl Reranker for LlmReranker {
     }
 }
 
-pub struct CustomReranker {
-    config: RerankerConfig,
-    tokenizer: Tokenizer,
-}
-
-// SAFETY: Tokenizer uses Arc internally and is thread-safe
-unsafe impl Send for CustomReranker {}
-unsafe impl Sync for CustomReranker {}
-
-impl CustomReranker {
-    pub fn new(config: &RerankerConfig) -> Result<Self> {
-        let tokenizer_file = config
-            .local_model_path
-            .as_ref()
-            .context("local_model_path is required for CustomReranker")?
-            .join("tokenizer.json");
-
-        let tokenizer = Tokenizer::from_file(&tokenizer_file)
-            .map_err(|e| anyhow::anyhow!("Failed to load tokenizer: {}", e))?;
-
-        Ok(Self {
-            config: config.clone(),
-            tokenizer,
-        })
-    }
-}
-
-impl Reranker for CustomReranker {
-    fn rerank(&self, query: &str, documents: &[String]) -> Result<RerankOutput> {
-        // Delegate to LocalCrossEncoderReranker logic
-        let reranker = LocalCrossEncoderReranker {
-            config: self.config.clone(),
-            tokenizer: self.tokenizer.clone(),
-        };
-        reranker.rerank(query, documents)
-    }
-
-    fn model_name(&self) -> &str {
-        &self.config.model_name
-    }
-}
-
-pub fn create_reranker(config: &RerankerConfig) -> Result<Box<dyn Reranker + Send>> {
+pub fn create_reranker(config: &RerankerConfig) -> Result<Box<dyn Reranker>> {
     match config.provider {
+        #[cfg(feature = "onnx")]
         RerankerProviderType::LocalCrossEncoder => {
             Ok(Box::new(LocalCrossEncoderReranker::new(config)?))
+        }
+        #[cfg(not(feature = "onnx"))]
+        RerankerProviderType::LocalCrossEncoder => {
+            Ok(Box::new(DisabledReranker::new(config)?))
         }
         RerankerProviderType::LlmBased => {
             Ok(Box::new(LlmReranker::new(config)?))
         }
+        #[cfg(feature = "onnx")]
         RerankerProviderType::Custom => {
             Ok(Box::new(CustomReranker::new(config)?))
+        }
+        #[cfg(not(feature = "onnx"))]
+        RerankerProviderType::Custom => {
+            Ok(Box::new(DisabledReranker::new(config)?))
         }
     }
 }
@@ -306,7 +469,7 @@ pub async fn rerank_search_results(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::RerankerConfig;
+    use crate::mcp_file_discovery::config::RerankerConfig;
 
     #[test]
     fn test_reranker_config_default() {

@@ -1,5 +1,20 @@
 # LADON Explorer Change Log
 
+## 0.1.0 (WBS 58 Release) — 2026-12-11
+
+- **mcp_file_discovery 模块正式发布**：语义/词法/混合搜索、增量索引更新、A2A 对等协议、重排序系统、MCP 工具完整实现
+- **Embedding Engine**：本地 ONNX (BGE/E5) + 远程 OpenAI 兼容 API，统一 EmbeddingProvider trait
+- **HNSW 向量索引 + BM25 词法索引**：持久化、ANN 搜索、过滤器、原子增量更新
+- **混合排序器**：可配置 α 加权 (默认 0.7)、去重、多模式搜索
+- **A2A 传输层**：UDP 多播发现 + TCP 大载荷、TTL 对等注册表、心跳、能力路由
+- **重排序系统**：本地 ONNX Cross-Encoder (BGE-reranker) + 可选 LLM reranker、热重载用户模型
+- **MCP 服务器与 CLI**：7 个工具、stdio 传输、`ladon file-discovery` 子命令、独立 MCP 服务二进制
+- **自动化测试套件**：单元/集成/性能/系统/E2E 测试，>80% 覆盖率
+- **文档与 ADR**：用户手册、架构决策记录、示例配置
+- **版本统一**：`ladon-explorer`、`ladon-ui-prototype` 同步至 0.1.0
+- **依赖更新**：reqwest 添加 blocking feature、ort 2.0 适配
+- **已知限制**：ONNX 本地嵌入/重排序功能因 ort 2.0 的 Session 不实现 Send trait，在 CI 环境下暂时禁用 `--features onnx`。后续版本将在 ort 支持 send feature 后恢复。
+
 ## 0.0.4 (WP14–WP20 补充) — 2026-12-03
 
 - **WP14 受控方案与恢复**：补全 `doctask_plan.rs`、`doctask_store.rs`、`doctask_cli.rs`、`doctask_mcp.rs`（`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛），`it_doctask_plan` 10/10 通过。

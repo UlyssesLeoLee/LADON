@@ -8,10 +8,10 @@ pub mod watcher;
 pub mod a2a;
 pub mod tools;
 
-pub use self::config::FileDiscoveryConfig;
+pub use self::config::{FileDiscoveryConfig, DistanceMetric};
 pub use self::embedding::create_embedding_provider;
 pub use self::index::Indexer;
-pub use self::search::HybridRanker;
+pub use self::search::{HybridRanker, SearchResult};
 pub use self::reranker::create_reranker;
 pub use self::watcher::FileWatcher;
 pub use self::a2a::A2AGateway;
@@ -28,32 +28,33 @@ pub struct FileDiscoveryEngine {
     pub indexer: Arc<Mutex<Indexer>>,
     pub ranker: Arc<HybridRanker>,
     pub reranker: Option<Box<dyn crate::mcp_file_discovery::reranker::Reranker>>,
-    pub watcher: Option<FileWatcher>,
+    pub watcher: Option<Arc<FileWatcher>>,
     pub a2a_gateway: Option<A2AGateway>,
 }
 
 impl FileDiscoveryEngine {
-    pub async fn new(config: FileDiscoveryConfig) -> Result<Self> {
+    pub fn new(config: FileDiscoveryConfig) -> Result<Self> {
         let embedding_provider = create_embedding_provider(&config.embedding)?;
         let reranker = create_reranker(&config.reranker)?;
 
-        let indexer = Arc::new(Mutex::new(Indexer::new(
+        let mut indexer = Indexer::new(
             config.vector_index.clone(),
             config.lexical_index.clone(),
             config.index_path.clone(),
             config.chunker.clone(),
-            embedding_provider.clone(),
-        )?));
+            embedding_provider,
+        )?;
 
-        // Share the vector and lexical indexes from the indexer
-        let vector_index = Arc::new((*indexer.blocking_lock()).vector_index.clone());
-        let lexical_index = Arc::new((*indexer.blocking_lock()).lexical_index.clone());
+        let vector_index = indexer.vector_index.clone();
+        let lexical_index = indexer.lexical_index.clone();
+
+        let indexer = Arc::new(Mutex::new(indexer));
 
         let ranker = Arc::new(HybridRanker::new(
             vector_index,
             lexical_index,
             config.search.clone(),
-            embedding_provider,
+            create_embedding_provider(&config.embedding)?,
         ));
 
         Ok(Self {
@@ -71,13 +72,14 @@ impl FileDiscoveryEngine {
         watcher.watch(&self.config.workspace_root)?;
 
         let indexer = self.indexer.clone();
-        let ranker = self.ranker.clone();
+        let watcher = Arc::new(watcher);
+        let watcher_for_task = watcher.clone();
 
         tokio::spawn(async move {
             while let Some(event) = rx.recv().await {
                 match event {
                     crate::mcp_file_discovery::watcher::FileEvent::Created(path) | crate::mcp_file_discovery::watcher::FileEvent::Modified(path) => {
-                        if !watcher.should_ignore(&path) {
+                        if !watcher_for_task.should_ignore(&path) {
                             if let Ok(content) = tokio::fs::read_to_string(&path).await {
                                 let file_id = path.to_string_lossy().to_string();
                                 let _ = indexer.lock().await.index_file(&path, &content, &file_id).await;
@@ -91,7 +93,7 @@ impl FileDiscoveryEngine {
                     crate::mcp_file_discovery::watcher::FileEvent::Renamed(from, to) => {
                         let from_id = from.to_string_lossy().to_string();
                         let _ = indexer.lock().await.remove_file(&from_id).await;
-                        if !watcher.should_ignore(&to) {
+                        if !watcher_for_task.should_ignore(&to) {
                             if let Ok(content) = tokio::fs::read_to_string(&to).await {
                                 let to_id = to.to_string_lossy().to_string();
                                 let _ = indexer.lock().await.index_file(&to, &content, &to_id).await;
@@ -102,8 +104,7 @@ impl FileDiscoveryEngine {
             }
         });
 
-        // Watcher is moved into the closure above, which keeps it alive
-        // No need to store it in self
+        self.watcher = Some(watcher);
         Ok(())
     }
 
@@ -118,7 +119,7 @@ impl FileDiscoveryEngine {
         self.indexer.lock().await.save()
     }
 
-    pub async fn reindex_full(&mut self) -> Result<ReindexResult> {
+    pub async fn reindex_full(&self) -> Result<ReindexResult> {
         let start = std::time::Instant::now();
         let files = crate::mcp_file_discovery::watcher::scan_workspace(&self.config.workspace_root, &self.config.watcher).await?;
 
@@ -153,7 +154,7 @@ impl FileDiscoveryEngine {
         })
     }
 
-    pub async fn reindex_incremental(&mut self, paths: Vec<PathBuf>) -> Result<ReindexResult> {
+    pub async fn reindex_incremental(&self, paths: Vec<PathBuf>) -> Result<ReindexResult> {
         let start = std::time::Instant::now();
 
         let mut updated_files = 0;

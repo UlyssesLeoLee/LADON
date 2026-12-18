@@ -124,6 +124,8 @@ pub enum Command {
     ArchiveVersion { version_id: String, target: ArchiveTarget },
     /// Restores one version over its file. `target` is the archive to read cold content from.
     RestoreVersion { version_id: String, target: Option<ArchiveTarget> },
+    /// Gets the restore plan for preview (diff, authorization check).
+    GetRestorePlan { version_id: String },
 }
 
 /// Why a text diff is not shown.
@@ -178,6 +180,20 @@ pub enum Reply {
     Archived { version_id: String, provider: String, locator: String },
     /// Reply to `RestoreVersion`, with the version number now current.
     Restored { relative_path: String, version_no: i64 },
+    /// Reply to `GetRestorePlan` with preview and authorization info.
+    RestorePlan {
+        file_path: String,
+        target_version: i64,
+        target_version_id: String,
+        current_version: i64,
+        target_exists: bool,
+        hash_changed: bool,
+        diff_preview: Option<(String, String)>,
+        changed_sections: Vec<String>,
+        requires_approval: bool,
+        authorization_valid: bool,
+        authorization_message: Option<String>,
+    },
     /// Reply to `LoadSettings` and `SetNasFolder`.
     Settings { nas_folder: Option<String>, google_token_set: bool },
     Failed { kind: FailKind, message: String, detail: Option<String> },
@@ -253,6 +269,7 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         Command::SetNasFolder { path } => set_nas_folder(&path),
         Command::ArchiveVersion { version_id, target } => archive_version(state, &version_id, &target).await,
         Command::RestoreVersion { version_id, target } => restore_version(state, &version_id, target.as_ref()).await,
+        Command::GetRestorePlan { version_id } => get_restore_plan(state, &version_id).await,
     }
 }
 
@@ -1041,6 +1058,37 @@ async fn archive_version(state: &mut State, version_id: &str, target: &ArchiveTa
                 failed(FailKind::NotFound, MSG_NOT_FOUND)
             } else {
                 failed(FailKind::Kernel, MSG_ARCHIVE_FAILED)
+            }
+        }
+    }
+}
+
+/// Gets the restore plan for preview (diff, authorization check).
+async fn get_restore_plan(state: &State, version_id: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    match engine.restore_plan(version_id).await {
+        Ok(plan) => Reply::RestorePlan {
+            file_path: plan.file_path,
+            target_version: plan.target_version,
+            target_version_id: plan.target_version_id,
+            current_version: plan.current_version,
+            target_exists: plan.target_exists,
+            hash_changed: plan.hash_changed,
+            diff_preview: plan.diff_preview,
+            changed_sections: plan.changed_sections,
+            requires_approval: plan.requires_approval,
+            authorization_valid: plan.authorization_valid,
+            authorization_message: plan.authorization_message,
+        },
+        Err(err) => {
+            let text = format!("{err:#}");
+            if text.contains("unknown version") {
+                failed(FailKind::NotFound, MSG_NOT_FOUND)
+            } else {
+                failed(FailKind::Kernel, MSG_RESTORE_FAILED)
             }
         }
     }

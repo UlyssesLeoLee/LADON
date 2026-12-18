@@ -6,7 +6,7 @@
 //! test passes when this file compiles.
 #![allow(dead_code)]
 use ladon_explorer::{
-    engine::Engine,
+    engine::{Engine, RestorePlan},
     model::{CaptureResult, EventRecord, FileRecord, StorageObject, VersionRecord},
     provider::StorageProvider,
     store::{PendingVersion, Store},
@@ -48,7 +48,7 @@ async fn frozen_engine_calls(root: &Path, engine: &Engine, provider: &dyn Storag
     let _archived: StorageObject = engine.archive_version("version", provider, false).await?;
     let _bytes: Vec<u8> = engine.load_version("version", None).await?;
     let _restored: CaptureResult = engine.restore("version", true, None).await?;
-    let _plan: String = engine.restore_plan("version").await?;
+    let _plan: RestorePlan = engine.restore_plan("version").await?;
     engine.reload_policy()?;
     let _cached: bool = engine.cas.has("hash");
     let _root: &PathBuf = &engine.root;

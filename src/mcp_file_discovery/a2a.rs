@@ -4,20 +4,20 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::time::sleep;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct A2APeer {
     pub id: String,
     pub address: SocketAddr,
     pub capabilities: Vec<String>,
-    pub last_seen: u64, // Unix timestamp
+    pub last_seen: Instant,
     pub ttl: Duration,
 }
 
@@ -111,39 +111,31 @@ impl A2AGateway {
         let socket = socket;
         let peers = self.peers.clone();
         let local_peer_id = self.local_peer_id.clone();
-        let config = self.config.clone();
+        let _config = self.config.clone();
 
         tokio::spawn(async move {
             let mut buf = [0u8; 65536];
             loop {
                 match socket.recv_from(&mut buf) {
-                    Ok((len, src)) => {
+                    Ok((len, _src)) => {
                         if let Ok(msg) = serde_json::from_slice::<A2AMessage>(&buf[..len]) {
                             match msg {
                                 A2AMessage::Advertise(adv) => {
                                     if adv.peer_id != local_peer_id {
-                                        let mut peers_lock = peers.lock().unwrap();
-                                        let now = SystemTime::now()
-                                            .duration_since(UNIX_EPOCH)
-                                            .unwrap()
-                                            .as_secs();
+                                        let mut peers_lock = peers.lock().await;
                                         peers_lock.insert(adv.peer_id.clone(), A2APeer {
                                             id: adv.peer_id,
                                             address: adv.address,
                                             capabilities: adv.capabilities,
-                                            last_seen: now,
+                                            last_seen: Instant::now(),
                                             ttl: Duration::from_secs(adv.ttl_seconds),
                                         });
                                     }
                                 }
                                 A2AMessage::Heartbeat(hb) => {
-                                    let mut peers_lock = peers.lock().unwrap();
+                                    let mut peers_lock = peers.lock().await;
                                     if let Some(peer) = peers_lock.get_mut(&hb.peer_id) {
-                                        let now = SystemTime::now()
-                                            .duration_since(UNIX_EPOCH)
-                                            .unwrap()
-                                            .as_secs();
-                                        peer.last_seen = now;
+                                        peer.last_seen = Instant::now();
                                     }
                                 }
                                 _ => {}
@@ -164,7 +156,7 @@ impl A2AGateway {
         let socket = self.udp_socket.as_ref().unwrap().try_clone()?;
         let local_peer_id = self.local_peer_id.clone();
         let config = self.config.clone();
-        
+
         tokio::spawn(async move {
             let advertise = A2AAdvertise {
                 peer_id: local_peer_id,
@@ -186,11 +178,12 @@ impl A2AGateway {
 
     async fn start_tcp_server(&mut self) -> Result<()> {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), self.config.tcp_port);
-        let listener = Arc::new(TcpListener::bind(addr).await?);
+        let listener = TcpListener::bind(addr).await?;
         let local_addr = listener.local_addr()?;
-
+        
         log::info!("A2A TCP server listening on {}", local_addr);
 
+        let listener = Arc::new(listener);
         self.tcp_listener = Some(listener.clone());
 
         let query_handler = self.query_handler.clone();
@@ -225,7 +218,7 @@ impl A2AGateway {
         let discovery_addr: IpAddr = self.config.discovery_addr.parse()?;
         let multicast_addr = SocketAddr::new(discovery_addr, self.config.discovery_port);
         let local_peer_id = self.local_peer_id.clone();
-        let config = self.config.clone();
+        let _config = self.config.clone();
 
         tokio::spawn(async move {
             loop {
@@ -233,21 +226,18 @@ impl A2AGateway {
                 
                 let heartbeat = A2AHeartbeat {
                     peer_id: local_peer_id.clone(),
-                    timestamp: SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
+                    timestamp: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
                         .unwrap()
                         .as_secs(),
                 };
                 let msg = A2AMessage::Heartbeat(heartbeat);
                 let data = serde_json::to_vec(&msg).unwrap();
                 let _ = udp_socket.send_to(&data, multicast_addr);
-
-                let mut peers_lock = peers.lock().unwrap();
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap()
-                    .as_secs();
-                peers_lock.retain(|_, peer| now.saturating_sub(peer.last_seen) < peer.ttl.as_secs());
+                
+                let mut peers_lock = peers.lock().await;
+                let now = Instant::now();
+                peers_lock.retain(|_, peer| now.duration_since(peer.last_seen) < peer.ttl);
             }
         });
 
@@ -267,12 +257,12 @@ impl A2AGateway {
         let (tx, mut rx) = mpsc::channel(32);
 
         {
-            let mut pending = self.pending_queries.lock().unwrap();
+            let mut pending = self.pending_queries.lock().await;
             pending.insert(query_id.clone(), tx);
         }
 
         let peers: Vec<A2APeer> = {
-            let peers_lock = self.peers.lock().unwrap();
+            let peers_lock = self.peers.lock().await;
             peers_lock.values().cloned().collect()
         };
 
@@ -298,9 +288,9 @@ impl A2AGateway {
 
         let mut responses = Vec::new();
         let timeout = Duration::from_millis(self.config.query_timeout_ms);
-        let start = SystemTime::now();
+        let start = Instant::now();
 
-        while start.elapsed().unwrap_or(Duration::MAX) < timeout {
+        while start.elapsed() < timeout {
             tokio::select! {
                 Some(response) = rx.recv() => {
                     responses.push(response);
@@ -314,15 +304,15 @@ impl A2AGateway {
         }
 
         {
-            let mut pending = self.pending_queries.lock().unwrap();
+            let mut pending = self.pending_queries.lock().await;
             pending.remove(&query_id);
         }
 
         Ok(responses)
     }
 
-    pub fn peers(&self) -> Vec<A2APeer> {
-        self.peers.lock().unwrap().values().cloned().collect()
+    pub async fn peers(&self) -> Vec<A2APeer> {
+        self.peers.lock().await.values().cloned().collect()
     }
 
     pub fn local_peer_id(&self) -> &str {
@@ -332,7 +322,7 @@ impl A2AGateway {
 
 async fn handle_tcp_connection(
     mut stream: TcpStream,
-    addr: SocketAddr,
+    _addr: SocketAddr,
     query_handler: Option<Arc<HybridRanker>>,
     pending_queries: Arc<Mutex<HashMap<String, mpsc::Sender<A2AResponse>>>>,
 ) -> Result<()> {
@@ -381,8 +371,8 @@ async fn handle_tcp_connection(
         }
         A2AMessage::Response(response) => {
             let tx = {
-                let mut pending = pending_queries.lock().unwrap();
-                pending.get(&response.query_id).cloned()
+                let mut pending = pending_queries.lock().await;
+                pending.remove(&response.query_id)
             };
             if let Some(tx) = tx {
                 let _ = tx.send(response).await;
@@ -434,7 +424,7 @@ mod tests {
         let responses = vec![
             A2AResponse {
                 query_id: "q1".to_string(),
-                results: vec![crate::search::SearchResult {
+                results: vec![crate::mcp_file_discovery::search::SearchResult {
                     file_id: "f1".to_string(),
                     file_path: "test1.rs".to_string(),
                     chunk_index: 0,

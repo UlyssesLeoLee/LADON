@@ -34,11 +34,13 @@ impl FileWatcher {
             .filter_map(|p| glob::Pattern::new(p).ok())
             .collect();
 
-        let tx_clone = tx.clone();
         let watcher = RecommendedWatcher::new(
-            move |res: Result<Event, notify::Error>| {
-                if let Ok(event) = res {
-                    let _ = tx_clone.send(FileEvent::from_notify_event(event));
+            {
+                let tx = tx.clone();
+                move |res: Result<Event, notify::Error>| {
+                    if let Ok(event) = res {
+                        let _ = tx.send(FileEvent::from_notify_event(event));
+                    }
                 }
             },
             NotifyConfig::default().with_poll_interval(Duration::from_millis(100)),
@@ -174,7 +176,7 @@ impl FileEvent {
 
 pub async fn scan_workspace(root: &Path, config: &WatcherConfig) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    let ignored_patterns: Vec<glob::Pattern> = config
+    let ignored_patterns: Vec<_> = config
         .ignored_patterns
         .iter()
         .filter_map(|p| glob::Pattern::new(p).ok())
@@ -191,9 +193,10 @@ pub async fn scan_workspace(root: &Path, config: &WatcherConfig) -> Result<Vec<P
         }
 
         let path = entry.path();
-        let path_str = path.to_string_lossy();
+        let relative_path = path.strip_prefix(root).unwrap_or(path);
+        let relative_path_str = relative_path.to_string_lossy();
 
-        let should_ignore = ignored_patterns.iter().any(|p| p.matches(&path_str))
+        let should_ignore = ignored_patterns.iter().any(|p| p.matches(&relative_path_str))
             || (!config.watch_hidden && path.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(false));
 
         if !should_ignore {
@@ -218,8 +221,8 @@ mod tests {
         assert!(config.ignored_patterns.contains(&".git/**".to_string()));
     }
 
-    #[test]
-    fn test_scan_workspace() {
+    #[tokio::test]
+    async fn test_scan_workspace() {
         let dir = tempdir().unwrap();
         let root = dir.path();
         
