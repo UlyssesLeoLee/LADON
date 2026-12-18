@@ -355,6 +355,43 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             ui.set_diff_note(app::diff_block_message(reason).into());
             ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
         }
+        app::Reply::RestorePlan {
+            file_path,
+            target_version,
+            target_version_id: _,
+            current_version,
+            target_exists,
+            hash_changed,
+            diff_preview,
+            changed_sections,
+            requires_approval: _,
+            authorization_valid,
+            authorization_message,
+        } => {
+            // Show restore plan preview in the diff panel
+            ui.set_diff_title(format!("恢复预览：{} → v{}", file_path, target_version).into());
+            let sections_text = if changed_sections.is_empty() {
+                "—".to_string()
+            } else {
+                changed_sections.join("、")
+            };
+            let auth_text = if authorization_valid {
+                "授权：有效".to_string()
+            } else {
+                format!("授权：无效 ({})", authorization_message.unwrap_or_else(|| "未知原因".to_string()))
+            };
+            ui.set_diff_totals(format!("当前版本：v{} | 目标版本：v{} | 目标存在：{} | 内容变化：{}", current_version, target_version, target_exists, if hash_changed { "是" } else { "否" }).into());
+            ui.set_diff_note(format!("变更段落：{} · {}", sections_text, auth_text).into());
+            
+            // If diff preview is available, show it
+            if let Some((current_text, target_text)) = diff_preview {
+                let diff = model::diff_lines(&current_text, &target_text, app::DIFF_MAX_LINES, app::DIFF_TIMEOUT);
+                let lines: Vec<DiffItem> = diff.lines.iter().map(diff_item).collect();
+                ui.set_diff_lines(ModelRc::new(VecModel::from(lines)));
+            } else {
+                ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
+            }
+        }
         app::Reply::FileOpened { .. } => set_status(ui, "已用关联程序打开", false),
         app::Reply::Created { .. } => {
             set_status(ui, "已新建文件夹", false);

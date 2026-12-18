@@ -16,6 +16,27 @@ const BACKOFF_BASE_MS: u64 = 25;
 const BACKOFF_CAP_MS: u64 = 400;
 const MAX_JITTER_PERMILLE: u64 = 500;
 
+/// Backup job states for the offline queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BackupJobState {
+    Pending,
+    Uploading,
+    Completed,
+    Failed,
+}
+
+/// A backup job in the offline queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupJob {
+    pub id: String,
+    pub content_hash: String,
+    pub provider: String,
+    pub state: BackupJobState,
+    pub attempt: i64,
+    pub last_error: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Store { pub path: PathBuf }
 
@@ -270,6 +291,19 @@ impl Store {
         let mut r=conn.query("SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions WHERE id=?1",[version_id]).await?;
         if let Some(row)=r.next().await?{Ok(Some(parse_version(&row)?))}else{Ok(None)}
     }
+    /// Find a version by its content hash.
+    pub async fn version_by_hash(&self, content_hash: &str) -> Result<Option<VersionRecord>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions WHERE content_hash=?1 LIMIT 1",
+            [content_hash],
+        ).await?;
+        if let Some(row) = r.next().await? {
+            Ok(Some(parse_version(&row)?))
+        } else {
+            Ok(None)
+        }
+    }
     pub async fn versions(&self,file_id:&str)->Result<Vec<VersionRecord>>{
         let conn=self.connect().await?;
         let mut r=conn.query("SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions WHERE file_id=?1 ORDER BY number DESC",[file_id]).await?;
@@ -332,6 +366,92 @@ impl Store {
         let conn=self.connect().await?;
         let mut r=conn.query("SELECT content_hash,provider,provider_locator,encrypted,verified_at FROM archive_objects WHERE content_hash=?1 ORDER BY verified_at DESC",[hash]).await?;
         let mut out=Vec::new();while let Some(row)=r.next().await?{out.push(StorageObject{content_hash:row.get(0)?,provider:row.get(1)?,provider_locator:row.get(2)?,encrypted:row.get::<i64>(3)?!=0,verified_at:row.get(4)?});}Ok(out)
+    }
+    /// Enqueue a backup job for later upload (offline queue).
+    pub async fn enqueue_backup_job(&self, content_hash: &str, provider: &str) -> Result<String> {
+        let conn = self.connect().await?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO backup_jobs(id, content_hash, provider, state, attempt, last_error, updated_at) VALUES(?1, ?2, ?3, 'Pending', 0, '', ?4)",
+            params![id.as_str(), content_hash, provider, now.as_str()],
+        ).await?;
+        Ok(id)
+    }
+    /// Get the next pending backup job for a provider.
+    pub async fn next_pending_backup_job(&self, provider: &str) -> Result<Option<BackupJob>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id, content_hash, provider, state, attempt, last_error, updated_at FROM backup_jobs WHERE provider=?1 AND state IN ('Pending','Failed') ORDER BY updated_at ASC LIMIT 1",
+            [provider],
+        ).await?;
+        if let Some(row) = r.next().await? {
+            Ok(Some(Self::parse_backup_job(&row)?))
+        } else {
+            Ok(None)
+        }
+    }
+    /// Mark a backup job as uploading.
+    pub async fn mark_backup_job_uploading(&self, id: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state='Uploading', updated_at=?1 WHERE id=?2",
+            params![now.as_str(), id],
+        ).await?;
+        Ok(())
+    }
+    /// Mark a backup job as completed.
+    pub async fn mark_backup_job_completed(&self, id: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state='Completed', updated_at=?1 WHERE id=?2",
+            params![now.as_str(), id],
+        ).await?;
+        Ok(())
+    }
+    /// Mark a backup job as failed with an error message.
+    pub async fn mark_backup_job_failed(&self, id: &str, error: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state='Failed', attempt=attempt+1, last_error=?1, updated_at=?2 WHERE id=?3",
+            params![error, now.as_str(), id],
+        ).await?;
+        Ok(())
+    }
+    /// Get all pending/failed backup jobs for a provider (for retry on restart).
+    pub async fn list_pending_backup_jobs(&self, provider: &str) -> Result<Vec<BackupJob>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id, content_hash, provider, state, attempt, last_error, updated_at FROM backup_jobs WHERE provider=?1 AND state IN ('Pending','Failed') ORDER BY updated_at ASC",
+            [provider],
+        ).await?;
+        let mut out = Vec::new();
+        while let Some(row) = r.next().await? {
+            out.push(Self::parse_backup_job(&row)?);
+        }
+        Ok(out)
+    }
+    fn parse_backup_job(row: &turso::Row) -> Result<BackupJob> {
+        let state_str: String = row.get(3)?;
+        let state = match state_str.as_str() {
+            "Pending" => BackupJobState::Pending,
+            "Uploading" => BackupJobState::Uploading,
+            "Completed" => BackupJobState::Completed,
+            "Failed" => BackupJobState::Failed,
+            _ => BackupJobState::Failed,
+        };
+        Ok(BackupJob {
+            id: row.get(0)?,
+            content_hash: row.get(1)?,
+            provider: row.get(2)?,
+            state,
+            attempt: row.get(4)?,
+            last_error: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
     }
     pub async fn is_hash_sensitive(&self,hash:&str)->Result<bool>{
         let conn=self.connect().await?;

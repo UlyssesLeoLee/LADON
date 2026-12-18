@@ -583,7 +583,20 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
                 return Err(Reported { code }.into());
             }
         }
-        Command::Plan { version_id } => println!("{}", engine.restore_plan(&version_id).await?),
+        Command::Plan { version_id } => {
+            let plan = engine.restore_plan(&version_id).await?;
+            let sections_text = if plan.changed_sections.is_empty() { "—".to_string() } else { plan.changed_sections.join(", ") };
+            let auth_text = if plan.authorization_valid { "Valid" } else { "Invalid" };
+            println!("RESTORE PLAN: {} -> {}", plan.file_path, plan.target_version);
+            println!("Current version: {}, Target version: {}", plan.current_version, plan.target_version);
+            println!("Target exists: {}", plan.target_exists);
+            println!("Hash changed: {}", plan.hash_changed);
+            println!("Changed sections: {}", sections_text);
+            println!("Authorization: {}", auth_text);
+            if let Some(msg) = plan.authorization_message {
+                println!("Authorization message: {}", msg);
+            }
+        }
         Command::Restore {
             version_id,
             approve,
