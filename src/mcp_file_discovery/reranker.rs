@@ -306,7 +306,6 @@ pub async fn rerank_search_results(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::RerankerConfig;
 
     #[test]
     fn test_reranker_config_default() {

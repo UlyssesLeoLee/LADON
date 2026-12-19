@@ -389,7 +389,6 @@ impl HybridRanker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{DistanceMetric, VectorIndexConfig};
     use tempfile::tempdir;
 
     #[test]

@@ -434,7 +434,7 @@ mod tests {
         let responses = vec![
             A2AResponse {
                 query_id: "q1".to_string(),
-                results: vec![crate::search::SearchResult {
+                results: vec![SearchResult {
                     file_id: "f1".to_string(),
                     file_path: "test1.rs".to_string(),
                     chunk_index: 0,

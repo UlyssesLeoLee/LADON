@@ -191,9 +191,15 @@ pub async fn scan_workspace(root: &Path, config: &WatcherConfig) -> Result<Vec<P
         }
 
         let path = entry.path();
-        let path_str = path.to_string_lossy();
+        // Ignore patterns are workspace-relative globs; match them against the
+        // path relative to the scan root with forward slashes, not the absolute path.
+        let rel_str = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
 
-        let should_ignore = ignored_patterns.iter().any(|p| p.matches(&path_str))
+        let should_ignore = ignored_patterns.iter().any(|p| p.matches(&rel_str))
             || (!config.watch_hidden && path.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(false));
 
         if !should_ignore {
@@ -218,8 +224,8 @@ mod tests {
         assert!(config.ignored_patterns.contains(&".git/**".to_string()));
     }
 
-    #[test]
-    fn test_scan_workspace() {
+    #[tokio::test]
+    async fn test_scan_workspace() {
         let dir = tempdir().unwrap();
         let root = dir.path();
         
