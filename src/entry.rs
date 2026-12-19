@@ -1439,6 +1439,10 @@ mod tests {
                 "--open",
                 special,
             ])
+            // Force UTF-8 stdio so the child can echo non-ASCII argv (合同) on
+            // runners whose default locale codepage (e.g. cp1252) cannot encode
+            // it; otherwise Python raises UnicodeEncodeError and exits non-zero.
+            .env("PYTHONIOENCODING", "utf-8")
             .output()
             .expect("spawn python child directly via CreateProcessW");
         assert!(out.status.success());
