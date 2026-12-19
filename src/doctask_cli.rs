@@ -810,6 +810,7 @@ pub const DOC_COMMANDS: &[DocCmdSpec] = &[
     spec("schedule", Some("调度"), false, G_ADMIN, "schedule：并行批次与冲突", "schedule: batches and conflicts"),
     spec("verify", Some("校验"), false, G_ADMIN, "verify [T-n]：链与不变量校验", "verify [T-n]: chain and invariant check"),
     spec("export", Some("导出"), false, G_ADMIN, "export nema|report [--out 路径]", "export nema|report [--out path]"),
+    spec("file-discovery", None, false, G_READ, "file-discovery search|similar|rerank|reindex|status|a2a：文件发现", "file-discovery search|similar|rerank|reindex|status|a2a: file discovery"),
     spec("migrate", None, false, G_ADMIN, "migrate [--import-legacy] [--accept-unverified-backup]", "migrate [--import-legacy] [--accept-unverified-backup]"),
 ];
 

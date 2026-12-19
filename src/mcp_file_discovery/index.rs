@@ -427,7 +427,11 @@ impl LexicalIndex {
                 continue;
             }
 
-            let idf = ((total_docs as f32 - df + 0.5) / (df + 0.5)).ln();
+            // Lucene-style BM25 IDF: ln(1 + (N - df + 0.5) / (df + 0.5)) is always
+            // non-negative. The raw ln((N - df + 0.5) / (df + 0.5)) goes negative
+            // when df > N/2 (e.g. a term present in the only document), which would
+            // make search drop every matching chunk.
+            let idf = (1.0 + (total_docs as f32 - df + 0.5) / (df + 0.5)).ln();
             let numerator = tf * (self.config.k1 + 1.0);
             let denominator = tf + self.config.k1 * (1.0 - self.config.b + self.config.b * doc_len / avg_doc_len);
             score += idf * numerator / denominator;

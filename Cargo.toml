@@ -32,7 +32,7 @@ safetensors = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
-tokenizers = "0.19"
+tokenizers = { version = "0.19", default-features = false, features = ["onig"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "sync"] }
 turso = { version = "=0.8.3", default-features = false, features = ["mimalloc"] }
 url = "2"
