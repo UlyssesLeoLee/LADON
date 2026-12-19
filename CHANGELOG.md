@@ -1,5 +1,14 @@
 # LADON Explorer Change Log
 
+## 0.2.0 — 2026-12-19
+
+- **WP14–WP20 补充**（相对 2026-11-27 已发布的 0.0.4 试用构建）：受控方案与恢复（`doctask_plan`/`doctask_store`/`doctask_cli`/`doctask_mcp`，`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛）；真实控制台抽象（`winconsole`）；Hermes 受控启动与披露检查（`hermes`/`entry`，环境变量清洗、离散参数传递、恢复披露检查）；交互控制台与 37 条 `DocCmd` 命令注册表（`console`，人工专属退出码 5、收件箱哈希绑定批准）；Windows Shell 文档即任务入口（`ladon --root <root> console --open <path>`，`CREATE_NEW_CONSOLE`）；PE 图标嵌入（`build.rs` 接入 `rc_tool`、`ui-prototype/src/fileicon.rs`）；`.quality/` 设计与测试文档、哈希同步。
+- **新增 `mcp_file_discovery` 模块（ULYS-310～318）**：AI 辅助文件发现 MCP 系统——分块（chunker）、配置（config）、嵌入（embedding）、向量索引（hnsw）、混合搜索（search）、重排序（reranker）、A2A 传输、文件监视（watcher）与 MCP 工具（`mcp_file_discovery_mcp`）；修复其中 Send/Sync 与异步锁问题。
+- **测试与 CI**：agent_api、crypto、shell、tagging、winconsole 覆盖率测试增强；新增 e2e-tests 工作流、更新 coverage 工作流；修复 `mcp_file_discovery` 测试代码 4 处编译错误（错误路径导入、同步测试调用异步函数），`scan_workspace` 忽略规则改为相对工作区根路径匹配（此前绝对路径无法命中 `target/**` 等相对 glob）。
+- **版本说明**：`v0.1.0` 标签曾被一条分叉的 agent 分支占用且发布失败（无对应 GitHub Release），本版本直接编号 0.2.0，从 dev/main 线发布。
+- 未执行：手工系统测试（ST）、用户验收测试（UAT）；依赖真实 NAS、Google Drive 账户与 Hermes 的用例。
+- 质量门禁（覆盖率严格高于 90%）未通过，本版本为试用构建。
+
 ## 0.0.4 (WP14–WP20 补充) — 2026-12-03
 
 - **WP14 受控方案与恢复**：补全 `doctask_plan.rs`、`doctask_store.rs`、`doctask_cli.rs`、`doctask_mcp.rs`（`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛），`it_doctask_plan` 10/10 通过。

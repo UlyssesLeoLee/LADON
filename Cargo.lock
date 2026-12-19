@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "ladon-explorer"
-version = "0.0.4"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
