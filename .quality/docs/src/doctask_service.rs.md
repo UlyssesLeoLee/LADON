@@ -45,7 +45,7 @@ Not covered here: acknowledgement, relocation and rebase of anchors (WP08), tran
 ### Service
 
 - `DocTaskService<'a> { engine: &'a Engine, ds: DocStore, gate: Box<dyn TransferGate + 'a>, caller: Caller }`.
-- `open(engine, caller)`: `Store::ensure_schema(false)`, then `DocStore::backfill()`. Used by the one-shot command and the console. Runs migration and import; may write.
+- `open(engine, caller)`: `Store::ensure_schema(false)`, then `DocStore::backfill_if_needed()`. Used by the one-shot command and the console. Runs migration and, while legacy rows are pending, the import; once nothing is pending it opens no write transaction and leaves the `backfill_v4` counter unchanged.
 - `attach(engine, caller)`: `DocStore::schema_current()`; a library below Schema 4 returns `E_SCHEMA_OUTDATED`. Writes nothing: no migration, no backfill, no `meta` row, no reconciliation.
 - `with_gate(self, gate)`: replaces the gate. Used by tests and by callers that hold a different gate.
 - `resolve_file(file_ref) -> FileRecord`.
@@ -69,7 +69,8 @@ Value types: `TaskSpec { title, description, owner, priority: i64, private: bool
 
 - `confirm_yes(yes: bool, expect_hash: Option<&str>) -> Result<(), DocError>`: `yes` without an `expect_hash` is `E_INVALID_ARG`; an `expect_hash` shorter than 8 characters or not hexadecimal is `E_INVALID_ARG`; otherwise `Ok`.
 - `hash_prefix_matches(prefix, full) -> bool`: the prefix is at least 8 hexadecimal characters and a lowercase prefix of `full`.
-- `task_content_hash(title, description, anchor_id, priority, depends_on) -> String`: SHA-256 of the JSON array `[title, description, anchor_id, priority, sorted depends_on]`. It is the subject hash of task edits.
+- `task_edit_hash(title, description, anchor_id, priority, owner, visibility, depends_on) -> String`: re-exported from `doctask_model`; SHA-256 of the JSON array `[title, description, anchor_id, priority, owner, visibility, sorted depends_on]`. It is the subject hash of task edits, so it covers every field `edit_task` shows and may change.
+- `task_content_hash(title, description, anchor_id, priority, depends_on) -> String`: SHA-256 of the JSON array `[title, description, anchor_id, priority, sorted depends_on]`, without owner and visibility. `edit_task` no longer accepts it; it remains for callers that have not moved to `task_edit_hash`.
 
 ## Behaviour
 
@@ -115,7 +116,7 @@ Every agent read is projected through one `Projection` per call. The projection 
 - Human: proposal `accepted`, source kind from the caller (`cli` or `console`), visibility `local_only` when `private`, otherwise `shared`.
 - Agent: proposal `proposed`, source `hermes`, visibility `shared`. The agent principal never sets `private`.
 - Creation requires the title (1 to 200 characters), an optional description (at most 4000), an owner (at most 200) and a priority of 1 to 3. The title and anchor identify the natural key: an open task on the same anchor with the same title is returned with `existing: true`.
-- Edit (human only): the `expected_hash` must equal `task_content_hash` of the current task. The event `dt.task.edited` records, for each changed text field, the SHA-256 and length of the old and new values, and for priority and visibility the plain values. No text of a `local_only` task is stored in plain form by the edit.
+- Edit (human only): the `expected_hash` must equal `task_edit_hash` of the current task. It is compared on the read rows and again inside the write transaction (`Precondition::TaskContentHash` of `commit_step_checked`), so an edit prepared before a concurrent change of any shown field fails with `E_STALE_SUBJECT` and writes nothing. The event `dt.task.edited` records, for each changed text field, the SHA-256 and length of the old and new values, and for priority and visibility the plain values. No text of a `local_only` task is stored in plain form by the edit.
 
 ### Annotations
 
@@ -136,7 +137,7 @@ Every failure is a `DocError` with the code of design 14.1: `E_HUMAN_ONLY`, `E_N
 ## Schema assumptions
 
 - Migration 004 is applied for `open` and checked for `attach`. The tables of `sql/004_document_tasks.sql` have the columns named in `doctask_store`.
-- Legacy rows (`doc_tasks`, `annotations`) without meta are imported by `DocStore::backfill`, which `open` runs on every call.
+- Legacy rows (`doc_tasks`, `annotations`) without meta are imported by `DocStore::backfill`, which `open` runs through `backfill_if_needed` only while such rows, a missing anchor, an unimported governance event or a legacy status drift are pending.
 
 ## Deferred operations
 

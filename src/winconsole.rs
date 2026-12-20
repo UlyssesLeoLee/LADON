@@ -153,6 +153,10 @@ mod imp {
         !h.is_null() && h != (-1isize as *mut c_void)
     }
 
+    #[allow(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "h is an opaque Win32 HANDLE passed by value to the OS, never dereferenced in Rust; invalid handles make the call fail instead"
+    )]
     pub fn is_real_handle(h: *mut c_void) -> bool {
         if !valid_handle(h) {
             return false;
@@ -166,6 +170,10 @@ mod imp {
         is_real_handle(h)
     }
 
+    #[allow(
+        clippy::not_unsafe_ptr_arg_deref,
+        reason = "h is an opaque Win32 HANDLE passed by value to the OS, never dereferenced in Rust; invalid handles make the call fail instead"
+    )]
     pub fn console_kind(h: *mut c_void) -> ConsoleKind {
         if !valid_handle(h) {
             return ConsoleKind::Other;
@@ -569,8 +577,9 @@ mod tests {
         assert!(!is_pty_pipe_name(r"\regular\path\file.txt"));
     }
 
+    /// TC-972: the non-Windows stub reports every stdio handle as a real console.
     #[test]
-    fn tc975_prepare_console_output_non_windows() {
+    fn tc972_prepare_console_output_non_windows_stub() {
         #[cfg(not(windows))]
         {
             assert!(prepare_console_output());
@@ -580,9 +589,9 @@ mod tests {
         }
     }
 
+    /// TC-973: every `ConsoleKind` variant is distinct from the others.
     #[test]
-    fn tc976_console_kind_variants() {
-        // Test that all ConsoleKind variants can be constructed and compared
+    fn tc973_console_kind_variants_are_distinct() {
         let kinds = [
             ConsoleKind::RealConsole,
             ConsoleKind::MsysPty,
@@ -597,8 +606,9 @@ mod tests {
         }
     }
 
+    /// TC-971: `take_ctrl_c` returns the flag set by `CTRL_C_EVENT` and clears it.
     #[test]
-    fn tc977_ctrl_c_flag_operations() {
+    fn tc971_ctrl_c_flag_take_clears() {
         clear_ctrl_c();
         assert!(!ctrl_c_seen());
         ctrl_event_result(0); // CTRL_C_EVENT
@@ -607,8 +617,9 @@ mod tests {
         assert!(!ctrl_c_seen());
     }
 
+    /// TC-971: installing and dropping `CtrlCGate` never panics.
     #[test]
-    fn tc978_ctrl_c_gate_install_drop() {
+    fn tc971_ctrl_c_gate_install_and_drop() {
         let gate = CtrlCGate::install();
         assert!(gate.is_installed() || !gate.is_installed()); // Either way is fine
         drop(gate); // Should not panic

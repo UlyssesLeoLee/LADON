@@ -22,8 +22,56 @@ $map = @(
   @((Join-Path $repo 'config\examples\.LADONignore'), 'LADONignore.example'),
   @((Join-Path $repo 'logo\platform\windows\LADON_Explorer.ico'), 'LADON_Explorer.ico')
 )
+function Assert-PeHasIcon([string]$Path) {
+  $bytes = [System.IO.File]::ReadAllBytes($Path)
+  if ($bytes.Length -lt 64 -or [BitConverter]::ToUInt16($bytes, 0) -ne 0x5A4D) {
+    throw "无效 PE 头：$Path"
+  }
+  $peOff = [BitConverter]::ToUInt32($bytes, 0x3C)
+  if ($peOff + 24 -gt $bytes.Length -or [BitConverter]::ToUInt32($bytes, $peOff) -ne 0x00004550) {
+    throw "无效 PE 签名：$Path"
+  }
+  $numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
+  $optOff = $peOff + 24
+  $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+  $magic = [BitConverter]::ToUInt16($bytes, $optOff)
+  $ddOff = if ($magic -eq 0x20B) { $optOff + 112 } elseif ($magic -eq 0x10B) { $optOff + 96 } else { throw "未知 PE OptionalHeader：$Path" }
+  $rsrcRva = [BitConverter]::ToUInt32($bytes, $ddOff + 16)
+  $rsrcSize = [BitConverter]::ToUInt32($bytes, $ddOff + 20)
+  if ($rsrcRva -eq 0 -or $rsrcSize -lt 16) {
+    throw "可执行文件缺少资源节（RT_GROUP_ICON / RT_ICON）：$Path"
+  }
+  $secOff = $optOff + $optSize
+  $rsrcBase = $null
+  for ($i = 0; $i -lt $numSec; $i++) {
+    $s = $secOff + ($i * 40)
+    $vSize = [BitConverter]::ToUInt32($bytes, $s + 8)
+    $vAddr = [BitConverter]::ToUInt32($bytes, $s + 12)
+    $rSize = [BitConverter]::ToUInt32($bytes, $s + 16)
+    $rPtr = [BitConverter]::ToUInt32($bytes, $s + 20)
+    $span = [Math]::Max($vSize, $rSize)
+    if ($rsrcRva -ge $vAddr -and $rsrcRva -lt ($vAddr + $span)) {
+      $rsrcBase = $rPtr + ($rsrcRva - $vAddr)
+      break
+    }
+  }
+  if ($null -eq $rsrcBase) { throw "无法定位资源目录：$Path" }
+  $named = [BitConverter]::ToUInt16($bytes, $rsrcBase + 12)
+  $byId = [BitConverter]::ToUInt16($bytes, $rsrcBase + 14)
+  $ids = @()
+  for ($i = 0; $i -lt $byId; $i++) {
+    $entry = $rsrcBase + 16 + (($named + $i) * 8)
+    $ids += [BitConverter]::ToUInt32($bytes, $entry)
+  }
+  if (-not ($ids -contains 3) -or -not ($ids -contains 14)) {
+    throw "可执行文件缺少图标资源 RT_ICON(3)/RT_GROUP_ICON(14)：$Path（实际资源类型 ID: $($ids -join ',')）"
+  }
+}
+
+Assert-PeHasIcon $Binary
 if ($GuiBinary) {
   if (-not (Test-Path -LiteralPath $GuiBinary)) { throw "找不到图形程序：$GuiBinary" }
+  Assert-PeHasIcon $GuiBinary
   $map += , @($GuiBinary, 'ladon-gui.exe')
 }
 foreach ($f in 'Setup.cmd', 'Install-LADON.ps1', 'Uninstall-LADON.ps1', 'LADON-Shell.ps1', 'LADON-Common.ps1', 'QUICKSTART.txt', 'README_TRIAL.txt') {

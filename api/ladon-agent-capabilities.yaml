@@ -1,12 +1,9 @@
 api_version: 1.3.0
 implementation_note: Rust local algorithms exist; remote Drive OAuth, HTTP Agent API, realtime control plane are NOT production
   verified.
+# Names that also appear in src/agent_api.rs::capabilities() follow the status given there.
 implemented_rust_core:
 - folders.list
-- files.read
-- files.grep
-- files.ref.resolve
-- files.history
 - files.ignore.check
 - storage.rules.route
 - storage.journal.seal_publish_verify
@@ -14,6 +11,16 @@ implemented_rust_core:
 - ui.layout.reflow
 - ui.status.fade
 - insights.propose_with_evidence
+library_only:
+# An AgentApi method exists, but no CLI or MCP command exposes it.
+- files.read
+- files.grep
+- files.history
+not_exposed:
+- files.ref.resolve
+implemented_mcp:
+# `ladon mcp-serve`: stdio MCP server of the document-task module (doc_* tools), started by Hermes.
+- mcp.server
 implemented_cli_adapter:
 - files.diff
 - files.tags.list
@@ -26,7 +33,6 @@ implemented_cli_adapter:
 - shell.classic.single_item
 not_implemented:
 - http.openapi.listener
-- mcp.server
 - auth.oidc.verification
 - tenants.remote_enforced
 - chat.send

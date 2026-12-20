@@ -20,10 +20,12 @@ async fn tc301_restore_plan_describes_target() {
     let version = e.store.version(&version_id).await.unwrap().unwrap();
 
     let plan = e.restore_plan(&version_id).await.unwrap();
-    let expected = format!("RESTORE PLAN: {} version 1 ({}) -> req.md\n", cap.file_id, version.content_hash);
-    assert!(plan.starts_with(&expected), "{plan}");
-    assert!(plan.contains("Target exists: true"), "{plan}");
-    assert!(plan.contains("require --approve"), "{plan}");
+    assert_eq!(plan.file_path, "req.md");
+    assert_eq!(plan.target_version, 1);
+    assert_eq!(plan.target_hash, version.content_hash);
+    assert!(plan.target_exists);
+    assert!(plan.requires_approval);
+    assert!(plan.authorization_valid);
 }
 
 #[tokio::test]
@@ -43,13 +45,13 @@ async fn tc303_restore_plan_nested_path_and_missing_target() {
     let version_id = cap.version_id.unwrap();
 
     let plan = e.restore_plan(&version_id).await.unwrap();
-    assert!(plan.contains("-> docs/a.md\n"), "{plan}");
-    assert!(plan.contains("Target exists: true"), "{plan}");
+    assert_eq!(plan.file_path, "docs/a.md");
+    assert!(plan.target_exists);
 
     fs::remove_file(&file).unwrap();
     let plan = e.restore_plan(&version_id).await.unwrap();
-    assert!(plan.contains("-> docs/a.md\n"), "{plan}");
-    assert!(plan.contains("Target exists: false"), "{plan}");
+    assert_eq!(plan.file_path, "docs/a.md");
+    assert!(!plan.target_exists);
 }
 
 #[tokio::test]

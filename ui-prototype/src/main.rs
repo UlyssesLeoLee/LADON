@@ -7,8 +7,8 @@
 
 use std::cell::RefCell;
 
-use ladon_ui_prototype::{app, model};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use ladon_ui_prototype::{app, fileicon, model};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -46,6 +46,10 @@ struct UiState {
     history_path: Option<String>,
     /// Set by a restore until the history reload that it queues is answered. Commands sent meanwhile are refused.
     history_reload: bool,
+    /// For each row of `folder-items`, the position of that row in `rows`. The search text picks the rows.
+    visible: Vec<usize>,
+    /// Index into `versions` of the version whose restore preview is on its way. Set by `request-restore`.
+    pending_restore: Option<i32>,
 }
 
 thread_local! {
@@ -89,6 +93,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let window = AppWindow::new()?;
     window.set_status(app::MSG_NO_WORKSPACE.into());
+    window.set_app_version(env!("CARGO_PKG_VERSION").into());
     wire_callbacks(&window);
 
     let weak = window.as_weak();
@@ -255,6 +260,99 @@ fn wire_callbacks(window: &AppWindow) {
         let weak = weak.clone();
         move || with_window(&weak, |ui| ui.set_about_visible(false))
     });
+
+    window.on_search_changed({
+        let weak = weak.clone();
+        move |_text| with_window(&weak, search_changed)
+    });
+
+    window.on_request_restore({
+        let weak = weak.clone();
+        move |index| with_window(&weak, |ui| request_restore(ui, index))
+    });
+
+    window.on_copy_selected({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| send_for_selection(ui, |relative_path| app::Command::CopyPath { relative_path }))
+    });
+
+    window.on_reveal_selected({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| send_for_selection(ui, |relative_path| app::Command::RevealPath { relative_path }))
+    });
+
+    window.on_open_with_selected({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| send_for_selection(ui, |relative_path| app::Command::OpenWith { relative_path }))
+    });
+
+    window.on_compress_selected({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| send_for_selection(ui, |relative_path| app::Command::CompressPath { relative_path }))
+    });
+
+    window.on_mark_sensitive_selected({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| send_for_selection(ui, |relative_path| app::Command::MarkSensitive { relative_path }))
+    });
+
+    window.on_suggest_tags({
+        let weak = weak.clone();
+        move |relative_path| {
+            with_window(&weak, |ui| {
+                send_command(ui, app::Command::SuggestTags { relative_path: relative_path.to_string() });
+            });
+        }
+    });
+
+    window.on_load_rules({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                queue_command(ui, app::Command::LoadRules);
+            });
+        }
+    });
+
+    window.on_check_rule({
+        let weak = weak.clone();
+        move |relative_path| {
+            with_window(&weak, |ui| {
+                send_command(ui, app::Command::CheckRule { relative_path: relative_path.to_string() });
+            });
+        }
+    });
+}
+
+/// Sends one command for the selected row. Nothing is sent when no row is selected.
+fn send_for_selection(ui: &AppWindow, make: fn(String) -> app::Command) {
+    if ui.get_selected() < 0 {
+        return;
+    }
+    send_command(ui, make(ui.get_selected_path().to_string()));
+}
+
+/// Shows the rows that match the search text. The list keeps the selection when the selected row is still shown.
+fn search_changed(ui: &AppWindow) {
+    let selected_path = ui.get_selected_path().to_string();
+    fill_folder_items(ui);
+    keep_selection(ui, &selected_path);
+}
+
+/// Sends the restore plan of the version at `index`. The restore confirmation opens when the plan arrives,
+/// so the user sees the difference before anything is replaced.
+fn request_restore(ui: &AppWindow, index: i32) {
+    let Ok(position) = usize::try_from(index) else {
+        return;
+    };
+    let version_id = UI.with(|state| state.borrow().versions.get(position).map(|row| row.version_id.clone()));
+    let Some(version_id) = version_id else {
+        return;
+    };
+    UI.with(|state| state.borrow_mut().pending_restore = Some(index));
+    if !send_command(ui, app::Command::GetRestorePlan { version_id }) {
+        UI.with(|state| state.borrow_mut().pending_restore = None);
+    }
 }
 
 /// Sends one command when the window is idle and the worker runs. Returns whether it was sent.
@@ -294,6 +392,7 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
     // The history reload follows the silent listing, so the first reply after that listing answers it.
     let reload = !silent && UI.with(|state| std::mem::take(&mut state.borrow_mut().history_reload));
     let pending_folder = UI.with(|state| state.borrow_mut().pending_folder.take());
+    let restore_pending = UI.with(|state| state.borrow_mut().pending_restore.take());
 
     match reply {
         app::Reply::Opened { root } => {
@@ -310,13 +409,16 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             if silent && ui.get_current_dir().as_str() == relative_dir.as_str() {
                 apply_silent_listing(ui, rows, truncated);
             } else {
+                // Another folder starts with an empty search, so that no row stays hidden for an old query.
+                if ui.get_current_dir().as_str() != relative_dir.as_str() {
+                    ui.set_search_text("".into());
+                }
                 ui.set_current_dir(relative_dir.into());
                 ui.set_truncated(truncated);
                 clear_selection(ui);
                 set_status(ui, &format!("共 {} 项", rows.len()), false);
-                let items: Vec<FileItem> = rows.iter().map(file_item).collect();
-                ui.set_folder_items(ModelRc::new(VecModel::from(items)));
                 UI.with(|state| state.borrow_mut().rows = rows);
+                fill_folder_items(ui);
             }
         }
         app::Reply::Captured { version_no, changed, .. } => {
@@ -354,6 +456,75 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             ui.set_diff_totals("".into());
             ui.set_diff_note(app::diff_block_message(reason).into());
             ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
+        }
+        app::Reply::RestorePlan {
+            file_path,
+            target_version,
+            target_version_id: _,
+            current_version,
+            target_exists,
+            hash_changed,
+            diff_preview,
+            changed_sections,
+            requires_approval: _,
+            authorization_valid,
+            authorization_message,
+        } => {
+            // Show restore plan preview in the diff panel
+            ui.set_diff_title(format!("恢复预览：{} → v{}", file_path, target_version).into());
+            let sections_text = if changed_sections.is_empty() {
+                "—".to_string()
+            } else {
+                changed_sections.join("、")
+            };
+            let auth_text = if authorization_valid {
+                "授权：有效".to_string()
+            } else {
+                format!("授权：无效 ({})", authorization_message.unwrap_or_else(|| "未知原因".to_string()))
+            };
+            ui.set_diff_totals(format!("当前版本：v{} | 目标版本：v{} | 目标存在：{} | 内容变化：{}", current_version, target_version, target_exists, if hash_changed { "是" } else { "否" }).into());
+            ui.set_diff_note(format!("变更段落：{} · {}", sections_text, auth_text).into());
+            
+            // If diff preview is available, show it
+            if let Some((current_text, target_text)) = diff_preview {
+                let diff = model::diff_lines(&current_text, &target_text, app::DIFF_MAX_LINES, app::DIFF_TIMEOUT);
+                let lines: Vec<DiffItem> = diff.lines.iter().map(diff_item).collect();
+                ui.set_diff_lines(ModelRc::new(VecModel::from(lines)));
+            } else {
+                ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
+            }
+            // The plan answers a restore that the user asked for. The confirmation opens now, after the preview.
+            if let Some(index) = restore_pending {
+                ui.set_restore_index(index);
+                ui.set_confirm_mode(2);
+            }
+        }
+        app::Reply::Copied { relative_path } => {
+            set_status(ui, &format!("已创建副本：{relative_path}"), false);
+            refresh_folder(ui);
+        }
+        app::Reply::Revealed { .. } => set_status(ui, "已在资源管理器中显示", false),
+        app::Reply::OpenedWith { .. } => set_status(ui, "已打开“打开方式”对话框", false),
+        app::Reply::Compressed { relative_path } => {
+            set_status(ui, &format!("已压缩为 {relative_path}"), false);
+            refresh_folder(ui);
+        }
+        app::Reply::Marked { relative_path } => {
+            set_status(ui, &format!("已加入 .LADONignore：{relative_path}。之后的外部传输将被阻止。"), false);
+            refresh_folder(ui);
+            queue_command(ui, app::Command::LoadRules);
+        }
+        app::Reply::Rules { text } => {
+            ui.set_rules_present(text.is_some());
+            ui.set_rules_text(text.unwrap_or_default().into());
+        }
+        app::Reply::RuleChecked { relative_path, excluded } => {
+            ui.set_rule_check_path(relative_path.into());
+            ui.set_rule_check_state(if excluded { 2 } else { 1 });
+        }
+        app::Reply::Tags { tags, .. } => {
+            let items: Vec<SharedString> = tags.iter().map(|tag| SharedString::from(tag.as_str())).collect();
+            ui.set_tag_list(ModelRc::new(VecModel::from(items)));
         }
         app::Reply::FileOpened { .. } => set_status(ui, "已用关联程序打开", false),
         app::Reply::Created { .. } => {
@@ -571,23 +742,57 @@ fn apply_silent_listing(ui: &AppWindow, rows: Vec<model::BrowseRow>, truncated: 
         return;
     }
     let details = ui.get_details_version();
-    let selection = model::selection_after_refresh(&rows, ui.get_selected_path().as_str())
-        .map(|position| Selection::of(i32::try_from(position).unwrap_or(-1), &rows[position]));
+    let selected_path = ui.get_selected_path().to_string();
+    let count = rows.len();
     ui.set_truncated(truncated);
-    let items: Vec<FileItem> = rows.iter().map(file_item).collect();
-    ui.set_folder_items(ModelRc::new(VecModel::from(items)));
     let status = ui.get_status().to_string();
     if status.starts_with("共 ") || status == app::MSG_LIST_FAILED {
-        set_status(ui, &format!("共 {} 项", rows.len()), false);
+        set_status(ui, &format!("共 {count} 项"), false);
     }
+    UI.with(|state| state.borrow_mut().rows = rows);
+    fill_folder_items(ui);
+    if keep_selection(ui, &selected_path) {
+        ui.set_details_version(details);
+    }
+}
+
+/// Fills `folder-items` with the rows whose names match the search text, in listing order. `visible`
+/// records the listing position of each shown row, so that a shown position selects the right row.
+fn fill_folder_items(ui: &AppWindow) {
+    let query = ui.get_search_text().to_string();
+    let (items, visible) = UI.with(|state| {
+        let state = state.borrow();
+        let visible = model::filter_rows(&state.rows, &query);
+        let items: Vec<FileItem> = visible.iter().map(|&position| file_item(&state.rows[position])).collect();
+        (items, visible)
+    });
+    ui.set_folder_items(ModelRc::new(VecModel::from(items)));
+    UI.with(|state| state.borrow_mut().visible = visible);
+}
+
+/// Keeps the selection on the shown row whose path is `path`. Returns false, and clears the selection,
+/// when no shown row has that path.
+fn keep_selection(ui: &AppWindow, path: &str) -> bool {
+    let selection = UI.with(|state| {
+        let state = state.borrow();
+        if path.is_empty() {
+            return None;
+        }
+        state.visible.iter().enumerate().find_map(|(shown, &position)| {
+            let row = state.rows.get(position)?;
+            (row.relative_path == path).then(|| Selection::of(i32::try_from(shown).unwrap_or(-1), row))
+        })
+    });
     match selection {
         Some(selection) => {
             apply_selection(ui, &selection);
-            ui.set_details_version(details);
+            true
         }
-        None => clear_selection(ui),
+        None => {
+            clear_selection(ui);
+            false
+        }
     }
-    UI.with(|state| state.borrow_mut().rows = rows);
 }
 
 /// Fills the history page for a pending `open-history` request and switches to the page.
@@ -657,8 +862,13 @@ fn clear_folder(ui: &AppWindow) {
     clear_selection(ui);
     ui.set_current_dir("".into());
     ui.set_truncated(false);
+    ui.set_search_text("".into());
     ui.set_folder_items(ModelRc::new(VecModel::from(Vec::<FileItem>::new())));
-    UI.with(|state| state.borrow_mut().rows.clear());
+    UI.with(|state| {
+        let mut state = state.borrow_mut();
+        state.rows.clear();
+        state.visible.clear();
+    });
 }
 
 fn clear_selection(ui: &AppWindow) {
@@ -696,12 +906,14 @@ fn clear_diff(ui: &AppWindow) {
     ui.set_diff_lines(ModelRc::new(VecModel::from(Vec::<DiffItem>::new())));
 }
 
-/// Selects one browse row. Only a tracked file asks the worker for its history.
+/// Selects one browse row. `index` is the position in `folder-items`, which the search text may shorten.
+/// Only a tracked file asks the worker for its history.
 fn select_row(ui: &AppWindow, index: i32) {
     let selection = UI.with(|state| {
         let state = state.borrow();
-        let position = usize::try_from(index).ok().filter(|position| *position < state.rows.len())?;
-        Some(Selection::of(index, &state.rows[position]))
+        let shown = usize::try_from(index).ok()?;
+        let position = *state.visible.get(shown)?;
+        Some(Selection::of(index, state.rows.get(position)?))
     });
     match selection {
         Some(selection) => show_selection(ui, selection),
@@ -797,7 +1009,29 @@ fn can_record(row: &model::BrowseRow) -> bool {
     !row.is_directory && !row.is_link && (row.tracked || row.status_text == UNTRACKED_STATUS)
 }
 
+thread_local! {
+    static ICON_CACHE: RefCell<fileicon::IconCache> = RefCell::new(fileicon::IconCache::new());
+}
+
+fn row_slint_icon(row: &model::BrowseRow) -> (slint::Image, bool) {
+    ICON_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        match cache.get_or_fetch(&row.name, row.is_directory) {
+            Some(px) => {
+                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                    &px.rgba,
+                    px.width,
+                    px.height,
+                );
+                (slint::Image::from_rgba8(buf), true)
+            }
+            None => (slint::Image::default(), false),
+        }
+    })
+}
+
 fn file_item(row: &model::BrowseRow) -> FileItem {
+    let (icon, has_icon) = row_slint_icon(row);
     FileItem {
         name: row.name.as_str().into(),
         relative_path: row.relative_path.as_str().into(),
@@ -808,6 +1042,8 @@ fn file_item(row: &model::BrowseRow) -> FileItem {
         size_text: row.size_text.as_str().into(),
         modified_text: row.modified_text.as_str().into(),
         status_text: row.status_text.as_str().into(),
+        icon,
+        has_icon,
     }
 }
 

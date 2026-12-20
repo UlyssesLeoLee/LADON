@@ -2,7 +2,7 @@
 
 Source: `src/engine.rs`
 
-Source-SHA256: `cdda1887b240b0214bbec6f22bef77c7e4c596eb69836cf3e658ddc0323f09ba`
+Source-SHA256: `08e791286b3714572d62c12d780ec2c04a154ccc45357da4859d7fa54197cb57`
 
 ## Test Strategy
 
@@ -75,6 +75,14 @@ Acceptance items of WP04 and the cases that cover them:
 | TC-1042 | Workspace opened with an empty root rule file; `sub/a.txt` captured. The last traversal time is set back, and one `remote_read_allowed` call starts a background traversal that is allowed to finish. Then `sub/.LADONignore` holding `a.txt` is written, `reload_policy` is called, and `remote_read_allowed` is called again. | The second call returns `Ok(false)`: the rule set that `reload_policy` started stays in force, and the finished earlier traversal is not installed over it. | src/engine.rs::ut_reload_policy_discards_a_finished_older_traversal | Not Run |
 | TC-1043 | On Windows: `docs/a.md` tracked, then `docs` removed and replaced by a junction to a folder outside the workspace; `restore` of its first version with approval. | `restore` fails with an error naming a link or a path that escapes the workspace; the outside folder stays empty. | tests/it_engine.rs::tc1043_restore_refuses_a_target_behind_a_junction | Not Run |
 | TC-1044 | Workspace with root rule `/private/`; `remote_path_allowed` for the untracked paths `docs/../private/x.md` and `private/x.md`, and for `docs/ok.md`. | Both paths that reach `private/` return `Ok(false)`; `docs/ok.md` returns `Ok(true)`. | tests/it_engine_gate.rs::tc1044_path_gate_refuses_dot_dot_components | Not Run |
+| BQ-1 | Capture a file; enqueue_backup through a provider whose every call fails; run process_backup_queue `MAX_BACKUP_ATTEMPTS` times, then once more, then retry_failed_backups | Enqueue queues a Pending job; each pass tries the job once and returns 1; the job is Failed with attempt 1..4 and Abandoned at attempt 5; the next pass and the retry return 0 | tests/it_backup_queue.rs::tc_backup_queue_lifecycle | Pass |
+| BQ-2 | Enqueue through a provider that is offline (job Pending), run a pass (Failed), bring the provider up and call retry_failed_backups | retry returns 1; the job is Completed and one archive record exists | tests/it_backup_queue.rs::tc_backup_queue_lifecycle | Pass |
+| BQ-3 | Queue a job, unset `LADON_ARCHIVE_KEY_HEX`, run a pass with the provider up; set the key and retry | The job is Failed (not Uploading) with an error naming `LADON_ARCHIVE_KEY_HEX`; the retry completes it | tests/it_backup_queue.rs::tc_backup_queue_lifecycle | Pass |
+| BQ-4 | `LADON_MAX_PENDING_BYTES=15`; two 10-byte versions enqueued through an offline provider | The first is queued; the second fails with `backup queue quota exceeded: 10 + 10 > 15 bytes` and is not queued | tests/it_backup_queue.rs::tc_backup_queue_lifecycle | Pass |
+| BQ-5 | archive_version a version, then enqueue_backup it on the same provider without eviction; damage the remote object and enqueue with eviction; repair it and enqueue with eviction | First call returns Completed and keeps the local copy; the damaged call fails and keeps it; the repaired call evicts it | tests/it_backup_queue.rs::tc_backup_queue_lifecycle | Pass |
+| BQ-6 | Remove the root `.LADONignore`, reload_policy (fails), enqueue_backup | Error containing policy reload failed; no job is queued | tests/it_backup_queue.rs::tc_backup_queue_lifecycle | Pass |
+| VC-1 | Capture two versions; verify_content; replace the object of version 1 with other compressed bytes and evict version 2; verify_content again | First check: 2 verified and intact; second: mismatched [1], missing [2], not intact | src/engine.rs::ut_verify_content_reports_mismatched_and_missing_objects | Pass |
+| RA-1 | Capture two versions; restore_as version 1 with actor `alice` | The new version and its event carry actor `alice` | src/engine.rs::ut_restore_as_records_the_given_actor | Pass |
 
 ## Boundary & Failure Cases
 
@@ -108,6 +116,11 @@ Acceptance items of WP04 and the cases that cover them:
 - Known limitation without a test: `ledger_path` checks the whole canonical path, so a workspace under a folder named `.ladon` or `.git` refuses every capture.
 - Known limitation without a test: `relative_for_input` fails with the I/O error of `canonicalize` when the parent directory of an absolute path no longer exists.
 - Known limitation without a test: a failed rollback rename of the target to the aside file reports that the live file no longer holds the restored bytes.
+- A backup queue pass tries each selected job once and ends, also when the provider always fails; a job is abandoned after `MAX_BACKUP_ATTEMPTS` failures (BQ-1).
+- No error of a queued upload leaves the job Uploading (BQ-3); a job left Uploading by a stopped process is a known limitation without a test.
+- enqueue_backup applies the transfer gate of archive_version before any upload or queueing (BQ-6), and never evicts on an error path (BQ-5).
+- The queue quota uses recorded version sizes and refuses a job that would pass it (BQ-4).
+- verify_content reports mismatched and missing objects separately from the event chain (VC-1).
 
 - Every refusal of the remote gates is `Ok(false)`: an invalid root or global rule file, a failed rule load, a sensitive flag, an excluded path and an excluded content hash each refuse (TC-851, TC-852, TC-853). The exceptions are a store error and a poisoned policy lock, which return an `Err` that callers treat as a refusal.
 - The gates never trust a stored flag alone: a file whose stored flag is clear is still refused when its path or its content is excluded now (TC-850, TC-852).

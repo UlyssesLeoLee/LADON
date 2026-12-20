@@ -7,7 +7,7 @@
 
 use crate::doctask_flow::DocFlow;
 use crate::doctask_model::{
-    parse_section_selector, sha256_hex, DocError, ErrorCode, ProposalState,
+    is_display_hazard, parse_section_selector, sha256_hex, DocError, ErrorCode, ProposalState,
 };
 use crate::doctask_outline::{self, Outline};
 use crate::doctask_service::{
@@ -31,8 +31,8 @@ use std::task::{Context, Poll};
 use std::time::Instant;
 use turso::Value as SqlValue;
 
-/// Number of tools this module delivers; `doc_plan_submit` is added by WP14.
-pub const TOOL_COUNT: usize = 13;
+/// Number of tools this module delivers.
+pub const TOOL_COUNT: usize = 14;
 
 /// Names of the delivered tools, in the order of `tools/list`.
 pub const TOOL_NAMES: [&str; TOOL_COUNT] = [
@@ -49,6 +49,7 @@ pub const TOOL_NAMES: [&str; TOOL_COUNT] = [
     "doc_task_transition",
     "doc_evidence_add",
     "doc_link_add",
+    "doc_plan_submit",
 ];
 
 /// Tools that carry `annotations.readOnlyHint = true`.
@@ -351,6 +352,58 @@ fn fields_of(tool: &str) -> Vec<Field> {
                 "Hermes 会话标识，仅作记录。",
             ),
         ],
+        "doc_plan_submit" => vec![
+            text("task", 1, 20, true, "任务号，如 T-12。"),
+            text("summary", 1, 500, true, "方案摘要。"),
+            text("rationale", 0, 4000, false, "分析依据与理由。"),
+            text("impact", 0, 2000, false, "对其他条款或文件的影响评估。"),
+            field(
+                "risk",
+                Kind::Choice(&["low", "medium", "high"]),
+                false,
+                "风险等级，默认 medium。",
+            ),
+            field(
+                "options",
+                Kind::TextList {
+                    max_items: 5,
+                    item_max: 500,
+                },
+                false,
+                "备选方案文本数组。",
+            ),
+            field(
+                "edit_kind",
+                Kind::Choice(&["replace_section", "insert_after_section"]),
+                false,
+                "编辑类型，缺省则为只分析方案。",
+            ),
+            text("edit_file_ref", 1, 200, false, "要编辑的目标文件编号或路径。"),
+            text("edit_section", 1, 200, false, "要编辑或在其后插入的条款键。"),
+            text(
+                "edit_text",
+                0,
+                crate::doctask_model::MAX_NEW_TEXT_BYTES,
+                false,
+                "替换或插入的新文本。",
+            ),
+            field(
+                "read_refs",
+                Kind::TextList {
+                    max_items: crate::doctask_model::MAX_READ_REFS,
+                    item_max: 200,
+                },
+                false,
+                "方案提交前已读取的参考文件列表。",
+            ),
+            text(
+                "hermes_session",
+                0,
+                64,
+                false,
+                "Hermes 会话标识，仅作记录。",
+            ),
+        ],
         _ => Vec::new(),
     }
 }
@@ -371,6 +424,7 @@ fn description_of(tool: &str) -> &'static str {
         "doc_task_transition" => "推进任务的分析、工作与验证阶段。",
         "doc_evidence_add" => "为任务添加证据，证据不会使任务完成。",
         "doc_link_add" => "为任务添加文件、提交或网址关联。",
+        "doc_plan_submit" => "提交任务的分析与方案（可含一处章节编辑），任务进入待批准。",
         _ => "",
     }
 }
@@ -588,17 +642,31 @@ pub fn valid_launch_id(launch_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-/// Removes control characters other than line feed and tab from every string of a value.
+/// Removes every display hazard of the shared sanitiser (`is_display_hazard`: control characters
+/// other than line feed and tab, zero-width characters, directional marks and the bidirectional
+/// embedding, override and isolate controls) from every string and object key of a value.
+/// Removal never lengthens a text, so the `fit_list` budgets stay valid.
 fn sanitize(value: &mut Value) {
     match value {
-        Value::String(text) => {
-            if text.chars().any(is_refused_control) {
-                *text = text.chars().filter(|c| !is_refused_control(*c)).collect();
-            }
-        }
+        Value::String(text) => strip_hazards(text),
         Value::Array(items) => items.iter_mut().for_each(sanitize),
-        Value::Object(map) => map.values_mut().for_each(sanitize),
+        Value::Object(map) => {
+            if map.keys().any(|key| key.chars().any(is_display_hazard)) {
+                let entries = std::mem::take(map);
+                for (mut key, item) in entries {
+                    strip_hazards(&mut key);
+                    map.insert(key, item);
+                }
+            }
+            map.values_mut().for_each(sanitize);
+        }
         _ => {}
+    }
+}
+
+fn strip_hazards(text: &mut String) {
+    if text.chars().any(is_display_hazard) {
+        *text = text.chars().filter(|c| !is_display_hazard(*c)).collect();
     }
 }
 
@@ -625,14 +693,14 @@ pub fn fit_list(items: Vec<Value>, budget: usize) -> (Vec<Value>, bool) {
 /// The success envelope: an ordinary result whose text is the compact JSON of the reply.
 pub fn envelope_ok(data: Value, summary_zh: &str, next_zh: &str) -> Value {
     let body = json!({"ok": true, "data": data, "summary_zh": summary_zh, "next_zh": next_zh});
-    text_result(&body, false)
+    text_result(body, false)
 }
 
 /// The refusal envelope of a business, argument or transient failure. It is an ordinary result:
 /// no `isError` member and no `error` key.
 pub fn envelope_refused(code: ErrorCode, message: &str, hint: &str) -> Value {
     let body = json!({"ok": false, "code": code.as_str(), "message": message, "hint": hint});
-    text_result(&body, false)
+    text_result(body, false)
 }
 
 /// The failure envelope of an internal fault, with `isError` set.
@@ -643,11 +711,14 @@ pub fn internal_failure() -> Value {
         "message": INTERNAL_MESSAGE,
         "hint": INTERNAL_HINT,
     });
-    text_result(&body, true)
+    text_result(body, true)
 }
 
-fn text_result(body: &Value, is_error: bool) -> Value {
-    let text = serde_json::to_string(body).unwrap_or_else(|_| String::from("{\"ok\":false}"));
+/// Wraps a body as a text result. The body is sanitised before it is serialised: afterwards the
+/// control characters are already escaped (`\u0007`, `\n`) and could no longer be found.
+fn text_result(mut body: Value, is_error: bool) -> Value {
+    sanitize(&mut body);
+    let text = serde_json::to_string(&body).unwrap_or_else(|_| String::from("{\"ok\":false}"));
     let mut result = json!({"content": [{"type": "text", "text": text}]});
     if is_error {
         result["isError"] = json!(true);
@@ -765,11 +836,10 @@ fn open_failure(err: &anyhow::Error, global_ignore: Option<&Path>) -> Outcome {
     refusal_outcome(err)
 }
 
-/// Sanitizes the envelope, enforces the size limit, writes the diagnostic line and returns the
-/// envelope to send.
+/// Enforces the size limit, writes the diagnostic line and returns the envelope to send. The
+/// envelope was sanitised when its text was built (`text_result`).
 fn finish(name: &str, started: Instant, outcome: Outcome) -> Value {
     let mut outcome = outcome;
-    sanitize(&mut outcome.envelope);
     let oversized = outcome.envelope["content"][0]["text"]
         .as_str()
         .is_some_and(|text| text.len() > RESULT_LIMIT_BYTES);
@@ -804,7 +874,8 @@ async fn svc<'a>(engine: &'a Engine, launch: &str) -> Result<DocTaskService<'a>>
 }
 
 async fn flow<'a>(engine: &'a Engine, launch: &str) -> Result<DocFlow<'a>> {
-    DocFlow::attach(engine, caller(launch)).await
+    let attached = DocFlow::attach(engine, caller(launch)).await?;
+    Ok(attached.with_edit_support(Box::new(crate::doctask_plan::DocEditSupport::new(engine))))
 }
 
 fn not_found() -> anyhow::Error {
@@ -892,14 +963,36 @@ async fn load_text(engine: &Engine, version: &VersionRecord) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Appends the disclosure row of one version, once per process. It is written before the
-/// content of the version is returned.
+/// Whether the disclosure row of `(launch, file_id, version_id)` is already stored.
+async fn disclosure_stored(
+    store: &DocStore,
+    launch: &str,
+    file_id: &str,
+    version_id: &str,
+) -> Result<bool> {
+    Ok(store
+        .agent_disclosures(Some(launch))
+        .await?
+        .iter()
+        .any(|row| row.file_id == file_id && row.version_id == version_id))
+}
+
+/// Appends the disclosure row of one version, once per launch. It is written before the
+/// content of the version is returned. The write is idempotent: the per-process cache only
+/// saves queries, a row stored by an earlier `mcp-serve` process of the same launch is found by
+/// a query, and an insert that fails because another process stored the row first counts as
+/// success.
 async fn disclose(cx: &mut Ctx<'_>, file_id: &str, version: &VersionRecord) -> Result<()> {
     let key = (file_id.to_string(), version.id.clone());
     if cx.disclosed.contains(&key) {
         return Ok(());
     }
-    DocStore::new(cx.engine.store.clone())
+    let store = DocStore::new(cx.engine.store.clone());
+    if disclosure_stored(&store, cx.launch, file_id, &version.id).await? {
+        cx.disclosed.insert(key);
+        return Ok(());
+    }
+    let inserted = store
         .insert_row(
             "doc_agent_disclosures",
             &[
@@ -910,7 +1003,12 @@ async fn disclose(cx: &mut Ctx<'_>, file_id: &str, version: &VersionRecord) -> R
                 ("first_at", SqlValue::Text(Utc::now().to_rfc3339())),
             ],
         )
-        .await?;
+        .await;
+    if let Err(err) = inserted {
+        if !disclosure_stored(&store, cx.launch, file_id, &version.id).await? {
+            return Err(err);
+        }
+    }
     cx.disclosed.insert(key);
     Ok(())
 }
@@ -1355,6 +1453,7 @@ async fn trace_get(cx: &mut Ctx<'_>, args: &Map<String, Value>) -> Result<Payloa
     let ds = DocStore::new(cx.engine.store.clone());
     let all_links = ds.links().await?;
     let all_evidence = ds.evidence().await?;
+    let all_plans = ds.plan_details().await?;
     let gate = EngineGate::new(cx.engine);
     let mut traces = Vec::new();
     for target in &targets {
@@ -1399,11 +1498,38 @@ async fn trace_get(cx: &mut Ctx<'_>, args: &Map<String, Value>) -> Result<Payloa
                 })
             })
             .collect();
+        let mut commits = Vec::new();
+        for detail in all_plans.iter().filter(|p| {
+            p.record.task_id == target.id
+                && p.record.status == crate::doctask_model::PlanStatus::Applied
+                && !p.applied_version_id.is_empty()
+        }) {
+            let file_ok = match cx
+                .engine
+                .store
+                .file_by_id(&detail.record.target_file_id)
+                .await?
+            {
+                Some(file) => gate.file_allowed(&file).await,
+                None => false,
+            };
+            if !file_ok {
+                hidden += 1;
+                continue;
+            }
+            commits.push(json!({
+                "plan_no": detail.record.plan_no,
+                "version_id": detail.applied_version_id,
+                "prev_version_id": detail.record.expected_version_id,
+                "rollback_hint": format!("prev {}", detail.record.expected_version_id),
+            }));
+        }
         traces.push(json!({
             "task": target.handle,
             "status": target.status,
             "links": links,
             "evidence": evidence,
+            "commits": commits,
         }));
     }
     let (traces, cut) = fit_list(traces, LIST_BUDGET);
@@ -1671,8 +1797,80 @@ async fn execute(cx: &mut Ctx<'_>, tool: &str, args: &Map<String, Value>) -> Res
         "doc_task_transition" => task_transition(cx, args).await,
         "doc_evidence_add" => evidence_add(cx, args).await,
         "doc_link_add" => link_add(cx, args).await,
+        "doc_plan_submit" => plan_submit(cx, args).await,
         _ => Err(invalid_arg("未知工具", "按 tools/list 的名称调用").into()),
     }
+}
+
+async fn plan_submit(cx: &mut Ctx<'_>, args: &Map<String, Value>) -> Result<Payload> {
+    let ek = opt_str(args, "edit_kind");
+    let ef = opt_str(args, "edit_file_ref");
+    let es = opt_str(args, "edit_section");
+    let et = opt_str(args, "edit_text");
+    let any_edit = ek.is_some() || ef.is_some() || es.is_some() || et.is_some();
+    let all_edit = ek.is_some() && ef.is_some() && es.is_some() && et.is_some();
+    if any_edit && !all_edit {
+        return Err(invalid_arg(
+            "编辑参数不完整：edit_kind、edit_file_ref、edit_section 与 edit_text 必须同时给出或同时省略",
+            "补全全部编辑字段或省略后重试",
+        )
+        .into());
+    }
+    let edit = if all_edit {
+        let new_text = et.unwrap_or("");
+        if new_text.len() > crate::doctask_model::MAX_NEW_TEXT_BYTES {
+            return Err(invalid_arg("edit_text 超过 262144 字节限制", "缩短新文本后重试").into());
+        }
+        Some(crate::doctask_flow::EditSpec {
+            file_ref: ef.unwrap_or("").to_string(),
+            section: es.unwrap_or("").to_string(),
+            kind: ek.unwrap_or("").to_string(),
+            new_text: new_text.to_string(),
+        })
+    } else {
+        None
+    };
+
+    let service = svc(cx.engine, cx.launch).await?;
+    let card = service.show_task(req_str(args, "task")).await?;
+    let handle = card.task.handle;
+    let mut read_records = Vec::new();
+    for item in str_list(args, "read_refs") {
+        let file = service.resolve_file(&item).await?;
+        let ver = select_version(cx.engine, &file.id, None).await?;
+        read_records.push(json!({
+            "file_id": file.id,
+            "path": file.relative_path,
+            "version_id": ver.id,
+            "version_no": ver.number,
+        }));
+    }
+    let reads_json = serde_json::to_string(&read_records).unwrap_or_else(|_| "[]".to_string());
+
+    let flow = flow(cx.engine, cx.launch).await?;
+    let spec = crate::doctask_flow::PlanSpec {
+        summary: req_str(args, "summary").to_string(),
+        rationale: opt_str(args, "rationale").unwrap_or("").to_string(),
+        impact: opt_str(args, "impact").unwrap_or("").to_string(),
+        risk: opt_str(args, "risk").unwrap_or("").to_string(),
+        options: str_list(args, "options"),
+        edit,
+    };
+    let submitted = flow
+        .submit_plan_with_reads(&handle, &spec, &reads_json)
+        .await?;
+    Ok(done(
+        json!({
+            "id": submitted.id,
+            "plan_no": submitted.plan_no,
+            "plan_hash": submitted.plan_hash,
+            "task_status": "approval",
+            "needs_human": true,
+            "existing": submitted.existing,
+        }),
+        format!("已为 {handle} 提交方案 P-{}", submitted.plan_no),
+        format!("请所有者退出 Hermes 回到 LADON 控制台，执行 审批 {handle}"),
+    ))
 }
 
 /// The tool host of one `mcp-serve` process.
@@ -1832,7 +2030,7 @@ mod tests {
     }
 
     fn tc950_tool_list_snapshot() {
-        assert_eq!(TOOL_COUNT, 13);
+        assert_eq!(TOOL_COUNT, 14);
         let tools = tool_descriptors();
         assert_eq!(tools.len(), TOOL_COUNT);
         let names: Vec<&str> = tools
@@ -2114,6 +2312,27 @@ mod tests {
         assert_eq!((kept.len(), cut), (0, false));
         let (kept, cut) = fit_list(vec![json!("y".repeat(498))], 300);
         assert_eq!((kept.len(), cut), (0, true));
+    }
+
+    #[test]
+    fn tc955_envelope_text_is_sanitised_before_serialisation() {
+        let mut keyed = json!({"k\u{200B}ey": "v\u{202E}al"});
+        sanitize(&mut keyed);
+        assert_eq!(keyed, json!({"key": "val"}));
+        let result = envelope_ok(
+            json!({"title": "a\u{7}b\u{202E}c\u{200B}d\u{1b}[31me\n\tf"}),
+            "s\u{2066}",
+            "n",
+        );
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(!text.contains("\\u0007") && !text.contains("\\u001b"), "{text}");
+        assert!(!text.contains('\u{202E}') && !text.contains('\u{200B}'), "{text}");
+        let body: Value = serde_json::from_str(text).expect("envelope");
+        assert_eq!(body["data"]["title"], "abcd[31me\n\tf");
+        assert_eq!(body["summary_zh"], "s");
+        let refused = envelope_refused(ErrorCode::NotFound, "m\u{7}", "h\u{200F}");
+        let text = refused["content"][0]["text"].as_str().expect("text");
+        assert!(!text.contains("\\u0007") && !text.contains('\u{200F}'), "{text}");
     }
 
     #[test]

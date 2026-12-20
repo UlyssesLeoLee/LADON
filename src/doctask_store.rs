@@ -4,7 +4,8 @@
 //! Permission, transition rules and text validation belong to the service layer.
 
 use crate::doctask_model::{
-    event_hash, first_chain_break, sha256_hex, validate_priority, ActorKind, AnchorState,
+    cycle_error, event_hash, first_chain_break, sha256_hex, task_edit_hash, validate_priority,
+    ActorKind, AnchorState,
     ApprovalDecision, ApprovalKind, ApprovalRecord, DocError, EditKind, ErrorCode, EventFields,
     EventRecord, EvidenceKind, EvidenceRecord, EvidenceResult, EvidenceSource, PlanRecord,
     PlanStatus, ProposalState, Risk, SourceKind, TaskState, Visibility, GENESIS_PREV_HASH,
@@ -73,6 +74,12 @@ pub enum RowWrite {
         filters: Vec<(&'static str, Value)>,
         values: Vec<(&'static str, Value)>,
     },
+    /// Updates the unique row matching all `filters`, failing with `E_CONFLICT` if zero rows match.
+    UpdateOneWhere {
+        table: &'static str,
+        filters: Vec<(&'static str, Value)>,
+        values: Vec<(&'static str, Value)>,
+    },
     /// Deletes the row that matches all `filters`. Exactly one row must match.
     Delete {
         table: &'static str,
@@ -86,6 +93,30 @@ pub struct StatusChange {
     pub task_id: String,
     pub from: TaskState,
     pub to: TaskState,
+}
+
+/// A condition that `DocStore::commit_step_checked` checks again inside the step's Immediate
+/// transaction, after the status compare-and-set and before any row write (design 57 4.2). A
+/// failed condition rolls the step back with the error the in-memory guard would have returned.
+#[derive(Clone)]
+pub enum Precondition {
+    /// At least one row of `table` matches all `filters`; otherwise the step fails with the error.
+    RowExists {
+        table: &'static str,
+        filters: Vec<(&'static str, Value)>,
+        code: ErrorCode,
+        message: &'static str,
+        hint: &'static str,
+    },
+    /// The task has no plan in `applying` (T8 and T9); `E_GUARD_FAILED` otherwise.
+    NoApplyingPlan { task_id: String },
+    /// The stored dependencies have no path from `from` to `to`, so the edge `to -> from` keeps the
+    /// graph acyclic; `E_DEP_CYCLE` otherwise.
+    NoDependencyPath { from: String, to: String },
+    /// The old file has no confirmed lineage row; `E_GUARD_FAILED` otherwise.
+    LineageNotConfirmed { old_file_id: String },
+    /// The stored task fields hash to `expected` under `task_edit_hash`; `E_STALE_SUBJECT` otherwise.
+    TaskContentHash { task_id: String, expected: String },
 }
 
 /// One governance event of a step, with the identifier chosen by the caller.
@@ -111,6 +142,69 @@ pub struct LinkRecord {
     pub session: String,
     pub created_at: String,
     pub removed_at: Option<String>,
+}
+
+/// Extended plan row including author/session/reads/applied version columns not on [`PlanRecord`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanDetail {
+    pub record: PlanRecord,
+    pub submitted_by: String,
+    pub session: String,
+    pub reads_json: String,
+    pub applied_version_id: String,
+}
+
+/// Extended approval row including approver name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalDetail {
+    pub record: ApprovalRecord,
+    pub approver: String,
+}
+
+/// Extended evidence row including version, ledger ref, summary, actor, session, and event id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceDetail {
+    pub record: EvidenceRecord,
+    pub r#ref: String,
+    pub version_id: String,
+    pub content_hash: String,
+    pub summary: String,
+    pub actor: String,
+    pub session: String,
+    pub event_id: String,
+}
+
+/// One row of `doc_agent_sessions`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSessionRow {
+    pub launch_id: String,
+    pub hermes_slug: String,
+    pub hermes_exe: String,
+    pub focus_task_no: Option<i64>,
+    pub started_by: String,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+    pub exit_code: Option<i64>,
+    pub policy_fp: String,
+}
+
+/// One row of `doc_agent_disclosures`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentDisclosureRow {
+    pub launch_id: String,
+    pub file_id: String,
+    pub version_id: String,
+    pub content_hash: String,
+    pub first_at: String,
+}
+
+/// Counts of objects authored within one Hermes launch session.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SessionActivity {
+    pub tasks_created: i64,
+    pub plans_submitted: i64,
+    pub annotations_added: i64,
+    pub evidence_added: i64,
 }
 
 /// The identity, state and review columns of one `doc_anchors` row.
@@ -501,6 +595,24 @@ impl DocStore {
         .await
     }
 
+    /// Runs `backfill` only when a read-only probe finds work for it: the backfill never ran, or a
+    /// legacy row, anchor, governance event or status change is not imported yet. Otherwise it
+    /// opens no write transaction and leaves the `backfill_v4` counter unchanged. Returns the
+    /// report of the run, or `None` when nothing was pending.
+    pub async fn backfill_if_needed(&self) -> Result<Option<BackfillReport>> {
+        let store = &self.store;
+        let pending = with_retry(move || async move {
+            let conn = store.connect().await?;
+            backfill_pending(&conn).await
+        })
+        .await?;
+        if pending {
+            self.backfill().await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Every event of the chain in `seq` order.
     pub async fn events(&self) -> Result<Vec<EventRecord>> {
         let store = &self.store;
@@ -606,6 +718,19 @@ impl DocStore {
         writes: &[RowWrite],
         events: &[StepEvent],
     ) -> Result<Vec<EventRecord>> {
+        self.commit_step_checked(change, &[], writes, events).await
+    }
+
+    /// `commit_step` with preconditions that are checked inside the same Immediate transaction,
+    /// after the status compare-and-set and before the row writes. A failed precondition rolls the
+    /// step back and returns its error.
+    pub async fn commit_step_checked(
+        &self,
+        change: Option<&StatusChange>,
+        preconditions: &[Precondition],
+        writes: &[RowWrite],
+        events: &[StepEvent],
+    ) -> Result<Vec<EventRecord>> {
         if events.is_empty() {
             return Err(doc_error(
                 ErrorCode::InvalidArg,
@@ -619,13 +744,17 @@ impl DocStore {
         for write in writes {
             validate_write(write)?;
         }
+        for condition in preconditions {
+            validate_precondition(condition)?;
+        }
         let now = now();
         let store = &self.store;
-        let (change, writes, events, now) = (change, writes, events, now.as_str());
+        let (change, preconditions, writes, events, now) =
+            (change, preconditions, writes, events, now.as_str());
         with_retry(move || async move {
             let conn = store.connect().await?;
             let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate).await?;
-            let outcome = commit_step_tx(&tx, change, writes, events, now).await;
+            let outcome = commit_step_tx(&tx, change, preconditions, writes, events, now).await;
             finish(tx, outcome).await
         })
         .await
@@ -766,13 +895,81 @@ impl DocStore {
 }
 
 const PLANS_SQL: &str = "SELECT id, task_id, plan_no, summary, rationale, impact, risk, options_json, chosen_option, edit_kind, target_file_id, target_section, new_text, expected_version_id, expected_hash, result_hash, plan_hash, status, submitted_by_kind, created_at FROM doc_task_plans ORDER BY task_id, plan_no";
+const PLAN_DETAILS_SQL: &str = "SELECT id, task_id, plan_no, summary, rationale, impact, risk, options_json, chosen_option, edit_kind, target_file_id, target_section, new_text, expected_version_id, expected_hash, result_hash, plan_hash, status, submitted_by_kind, created_at, submitted_by, session, reads_json, applied_version_id FROM doc_task_plans ORDER BY task_id, plan_no";
 const APPROVALS_SQL: &str = "SELECT a.id, a.task_id, a.kind, a.decision, a.approver_kind, a.plan_id, a.subject_hash, a.base_version_id, a.comment, a.event_id, a.created_at FROM doc_task_approvals a ORDER BY (SELECT e.seq FROM doc_task_events e WHERE e.id = a.event_id)";
+const APPROVAL_DETAILS_SQL: &str = "SELECT a.id, a.task_id, a.kind, a.decision, a.approver_kind, a.plan_id, a.subject_hash, a.base_version_id, a.comment, a.event_id, a.created_at, a.approver FROM doc_task_approvals a ORDER BY (SELECT e.seq FROM doc_task_events e WHERE e.id = a.event_id)";
 const EVIDENCE_SQL: &str = "SELECT v.id, v.task_id, v.kind, v.result, v.source, v.actor_kind, v.created_at FROM doc_task_evidence v ORDER BY (SELECT e.seq FROM doc_task_events e WHERE e.id = v.event_id)";
+const EVIDENCE_DETAILS_SQL: &str = "SELECT v.id, v.task_id, v.kind, v.result, v.source, v.actor_kind, v.created_at, v.ref, v.version_id, v.content_hash, v.summary, v.actor, v.session, v.event_id FROM doc_task_evidence v ORDER BY (SELECT e.seq FROM doc_task_events e WHERE e.id = v.event_id)";
+const UNANCHORED_COMMITS_SQL: &str = "SELECT e.id, e.task_id, e.version_id, e.ref FROM doc_task_evidence e WHERE e.kind = 'commit' AND (e.version_id = '' OR e.ref = '' OR NOT EXISTS (SELECT 1 FROM versions v WHERE v.id = e.version_id) OR NOT EXISTS (SELECT 1 FROM events l WHERE l.id = e.ref)) ORDER BY e.created_at, e.id";
+const AGENT_SESSIONS_SQL: &str = "SELECT launch_id, hermes_slug, hermes_exe, focus_task_no, started_by, started_at, ended_at, exit_code, policy_fp FROM doc_agent_sessions ORDER BY started_at ASC, launch_id ASC";
+const AGENT_DISCLOSURES_SQL: &str = "SELECT launch_id, file_id, version_id, content_hash, first_at FROM doc_agent_disclosures ORDER BY first_at ASC, file_id ASC, version_id ASC";
+const AGENT_DISCLOSURES_OF_LAUNCH_SQL: &str = "SELECT launch_id, file_id, version_id, content_hash, first_at FROM doc_agent_disclosures WHERE launch_id = ?1 ORDER BY first_at ASC, file_id ASC, version_id ASC";
 const LINKS_SQL: &str = "SELECT id, task_id, link_kind, target_kind, target_file_id, target_section, target_ref, label, created_by, created_by_kind, session, created_at, removed_at FROM doc_task_links ORDER BY created_at, id";
 const ANCHORS_SQL: &str = "SELECT id, file_id, base_version_id, baseline_id, section_key, clause_id, title, level, line_start, line_end, full_hash, body_hash, state, current_version_id, current_key, current_hash, reviewed_version_id, updated_at FROM doc_anchors ORDER BY created_at, id";
 const LINEAGE_SQL: &str = "SELECT id, old_file_id, new_file_id, evidence, score_permille, state, decided_by, decided_at, created_at FROM doc_file_lineage ORDER BY created_at, id";
 const ANCHOR_REVIEWS_SQL: &str =
     "SELECT id, state, baseline_id, current_version_id, reviewed_version_id FROM doc_anchors ORDER BY id";
+
+fn plan_from_row(row: &turso::Row) -> Result<PlanRecord> {
+    let options_json = row.get::<String>(7)?;
+    let options: Vec<String> = serde_json::from_str(&options_json).map_err(|_| {
+        doc_error(
+            ErrorCode::Integrity,
+            "存储的方案选项不合法",
+            "运行 doc verify 检查数据库",
+        )
+    })?;
+    Ok(PlanRecord {
+        id: row.get::<String>(0)?,
+        task_id: row.get::<String>(1)?,
+        plan_no: row.get::<i64>(2)?,
+        summary: row.get::<String>(3)?,
+        rationale: row.get::<String>(4)?,
+        impact: row.get::<String>(5)?,
+        risk: parse_stored(Risk::parse, &row.get::<String>(6)?)?,
+        options,
+        chosen_option: row.get::<String>(8)?,
+        edit_kind: parse_stored(EditKind::parse, &row.get::<String>(9)?)?,
+        target_file_id: row.get::<String>(10)?,
+        target_section: row.get::<String>(11)?,
+        new_text: row.get::<String>(12)?,
+        expected_version_id: row.get::<String>(13)?,
+        expected_hash: row.get::<String>(14)?,
+        result_hash: row.get::<String>(15)?,
+        plan_hash: row.get::<String>(16)?,
+        status: parse_stored(PlanStatus::parse, &row.get::<String>(17)?)?,
+        submitted_by_kind: parse_stored(ActorKind::parse, &row.get::<String>(18)?)?,
+        created_at: row.get::<String>(19)?,
+    })
+}
+
+fn approval_from_row(row: &turso::Row) -> Result<ApprovalRecord> {
+    Ok(ApprovalRecord {
+        id: row.get::<String>(0)?,
+        task_id: row.get::<String>(1)?,
+        kind: parse_stored(ApprovalKind::parse, &row.get::<String>(2)?)?,
+        decision: parse_stored(ApprovalDecision::parse, &row.get::<String>(3)?)?,
+        approver_kind: parse_stored(ActorKind::parse, &row.get::<String>(4)?)?,
+        plan_id: row.get::<String>(5)?,
+        subject_hash: row.get::<String>(6)?,
+        base_version_id: row.get::<String>(7)?,
+        comment: row.get::<String>(8)?,
+        event_id: row.get::<String>(9)?,
+        created_at: row.get::<String>(10)?,
+    })
+}
+
+fn evidence_from_row(row: &turso::Row) -> Result<EvidenceRecord> {
+    Ok(EvidenceRecord {
+        id: row.get::<String>(0)?,
+        task_id: row.get::<String>(1)?,
+        kind: parse_stored(EvidenceKind::parse, &row.get::<String>(2)?)?,
+        result: parse_stored(EvidenceResult::parse, &row.get::<String>(3)?)?,
+        source: parse_stored(EvidenceSource::parse, &row.get::<String>(4)?)?,
+        actor_kind: parse_stored(ActorKind::parse, &row.get::<String>(5)?)?,
+        created_at: row.get::<String>(6)?,
+    })
+}
 
 impl DocStore {
     /// Every plan row, ordered by task and plan number.
@@ -783,35 +980,27 @@ impl DocStore {
             let mut rows = conn.query(PLANS_SQL, ()).await?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().await? {
-                let options_json = row.get::<String>(7)?;
-                let options: Vec<String> = serde_json::from_str(&options_json).map_err(|_| {
-                    doc_error(
-                        ErrorCode::Integrity,
-                        "存储的方案选项不合法",
-                        "运行 doc verify 检查数据库",
-                    )
-                })?;
-                out.push(PlanRecord {
-                    id: row.get::<String>(0)?,
-                    task_id: row.get::<String>(1)?,
-                    plan_no: row.get::<i64>(2)?,
-                    summary: row.get::<String>(3)?,
-                    rationale: row.get::<String>(4)?,
-                    impact: row.get::<String>(5)?,
-                    risk: parse_stored(Risk::parse, &row.get::<String>(6)?)?,
-                    options,
-                    chosen_option: row.get::<String>(8)?,
-                    edit_kind: parse_stored(EditKind::parse, &row.get::<String>(9)?)?,
-                    target_file_id: row.get::<String>(10)?,
-                    target_section: row.get::<String>(11)?,
-                    new_text: row.get::<String>(12)?,
-                    expected_version_id: row.get::<String>(13)?,
-                    expected_hash: row.get::<String>(14)?,
-                    result_hash: row.get::<String>(15)?,
-                    plan_hash: row.get::<String>(16)?,
-                    status: parse_stored(PlanStatus::parse, &row.get::<String>(17)?)?,
-                    submitted_by_kind: parse_stored(ActorKind::parse, &row.get::<String>(18)?)?,
-                    created_at: row.get::<String>(19)?,
+                out.push(plan_from_row(&row)?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Every plan row with extended submission and applied-version columns.
+    pub async fn plan_details(&self) -> Result<Vec<PlanDetail>> {
+        let store = &self.store;
+        with_retry(move || async move {
+            let conn = store.connect().await?;
+            let mut rows = conn.query(PLAN_DETAILS_SQL, ()).await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(PlanDetail {
+                    record: plan_from_row(&row)?,
+                    submitted_by: row.get::<String>(20)?,
+                    session: row.get::<String>(21)?,
+                    reads_json: row.get::<String>(22)?,
+                    applied_version_id: row.get::<String>(23)?,
                 });
             }
             Ok(out)
@@ -827,18 +1016,24 @@ impl DocStore {
             let mut rows = conn.query(APPROVALS_SQL, ()).await?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().await? {
-                out.push(ApprovalRecord {
-                    id: row.get::<String>(0)?,
-                    task_id: row.get::<String>(1)?,
-                    kind: parse_stored(ApprovalKind::parse, &row.get::<String>(2)?)?,
-                    decision: parse_stored(ApprovalDecision::parse, &row.get::<String>(3)?)?,
-                    approver_kind: parse_stored(ActorKind::parse, &row.get::<String>(4)?)?,
-                    plan_id: row.get::<String>(5)?,
-                    subject_hash: row.get::<String>(6)?,
-                    base_version_id: row.get::<String>(7)?,
-                    comment: row.get::<String>(8)?,
-                    event_id: row.get::<String>(9)?,
-                    created_at: row.get::<String>(10)?,
+                out.push(approval_from_row(&row)?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Every approval row with approver name, in chain order of its event.
+    pub async fn approval_details(&self) -> Result<Vec<ApprovalDetail>> {
+        let store = &self.store;
+        with_retry(move || async move {
+            let conn = store.connect().await?;
+            let mut rows = conn.query(APPROVAL_DETAILS_SQL, ()).await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(ApprovalDetail {
+                    record: approval_from_row(&row)?,
+                    approver: row.get::<String>(11)?,
                 });
             }
             Ok(out)
@@ -854,17 +1049,147 @@ impl DocStore {
             let mut rows = conn.query(EVIDENCE_SQL, ()).await?;
             let mut out = Vec::new();
             while let Some(row) = rows.next().await? {
-                out.push(EvidenceRecord {
-                    id: row.get::<String>(0)?,
-                    task_id: row.get::<String>(1)?,
-                    kind: parse_stored(EvidenceKind::parse, &row.get::<String>(2)?)?,
-                    result: parse_stored(EvidenceResult::parse, &row.get::<String>(3)?)?,
-                    source: parse_stored(EvidenceSource::parse, &row.get::<String>(4)?)?,
-                    actor_kind: parse_stored(ActorKind::parse, &row.get::<String>(5)?)?,
-                    created_at: row.get::<String>(6)?,
+                out.push(evidence_from_row(&row)?);
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Every evidence row with version, ledger reference, summary, actor, session, and event id.
+    pub async fn evidence_details(&self) -> Result<Vec<EvidenceDetail>> {
+        let store = &self.store;
+        with_retry(move || async move {
+            let conn = store.connect().await?;
+            let mut rows = conn.query(EVIDENCE_DETAILS_SQL, ()).await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(EvidenceDetail {
+                    record: evidence_from_row(&row)?,
+                    r#ref: row.get::<String>(7)?,
+                    version_id: row.get::<String>(8)?,
+                    content_hash: row.get::<String>(9)?,
+                    summary: row.get::<String>(10)?,
+                    actor: row.get::<String>(11)?,
+                    session: row.get::<String>(12)?,
+                    event_id: row.get::<String>(13)?,
                 });
             }
             Ok(out)
+        })
+        .await
+    }
+
+    /// Commit evidence rows whose referenced version or ledger event is missing.
+    pub async fn unanchored_commits(&self) -> Result<Vec<(String, String, String, String)>> {
+        let store = &self.store;
+        with_retry(move || async move {
+            let conn = store.connect().await?;
+            let mut rows = conn.query(UNANCHORED_COMMITS_SQL, ()).await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push((
+                    row.get::<String>(0)?,
+                    row.get::<String>(1)?,
+                    row.get::<String>(2)?,
+                    row.get::<String>(3)?,
+                ));
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Every recorded Hermes session ordered by start time.
+    pub async fn agent_sessions(&self) -> Result<Vec<AgentSessionRow>> {
+        let store = &self.store;
+        with_retry(move || async move {
+            let conn = store.connect().await?;
+            let mut rows = conn.query(AGENT_SESSIONS_SQL, ()).await?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next().await? {
+                out.push(AgentSessionRow {
+                    launch_id: row.get::<String>(0)?,
+                    hermes_slug: row.get::<String>(1)?,
+                    hermes_exe: row.get::<String>(2)?,
+                    focus_task_no: row.get::<Option<i64>>(3)?,
+                    started_by: row.get::<String>(4)?,
+                    started_at: row.get::<String>(5)?,
+                    ended_at: row.get::<Option<String>>(6)?,
+                    exit_code: row.get::<Option<i64>>(7)?,
+                    policy_fp: row.get::<String>(8)?,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    /// Recorded disclosures across all sessions or filtered by `launch_id`.
+    pub async fn agent_disclosures(
+        &self,
+        launch_id: Option<&str>,
+    ) -> Result<Vec<AgentDisclosureRow>> {
+        let store = &self.store;
+        let launch_id = launch_id.map(str::to_string);
+        with_retry(move || {
+            let launch_id = launch_id.clone();
+            async move {
+                let conn = store.connect().await?;
+                let mut rows = match launch_id.as_deref() {
+                    Some(id) => conn.query(AGENT_DISCLOSURES_OF_LAUNCH_SQL, params![id]).await?,
+                    None => conn.query(AGENT_DISCLOSURES_SQL, ()).await?,
+                };
+                let mut out = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    out.push(AgentDisclosureRow {
+                        launch_id: row.get::<String>(0)?,
+                        file_id: row.get::<String>(1)?,
+                        version_id: row.get::<String>(2)?,
+                        content_hash: row.get::<String>(3)?,
+                        first_at: row.get::<String>(4)?,
+                    });
+                }
+                Ok(out)
+            }
+        })
+        .await
+    }
+
+    /// Counts records authored by one agent session (`session = "hermes:<launch_id>"`).
+    pub async fn session_activity(&self, session: &str) -> Result<SessionActivity> {
+        let store = &self.store;
+        let session = session.to_string();
+        with_retry(move || {
+            let session = session.clone();
+            async move {
+                let conn = store.connect().await?;
+                let conn_ref = &conn;
+                let session_ref = session.as_str();
+                let count = |sql: &'static str| async move {
+                    let mut rows = conn_ref.query(sql, params![session_ref]).await?;
+                    let row = rows.next().await?;
+                    Ok::<i64, anyhow::Error>(row.map_or(0, |r| r.get::<i64>(0).unwrap_or(0)))
+                };
+                Ok(SessionActivity {
+                    tasks_created: count(
+                        "SELECT COUNT(*) FROM doc_task_meta WHERE session = ?1",
+                    )
+                    .await?,
+                    plans_submitted: count(
+                        "SELECT COUNT(*) FROM doc_task_plans WHERE session = ?1",
+                    )
+                    .await?,
+                    annotations_added: count(
+                        "SELECT COUNT(*) FROM doc_annotation_meta WHERE session = ?1",
+                    )
+                    .await?,
+                    evidence_added: count(
+                        "SELECT COUNT(*) FROM doc_task_evidence WHERE session = ?1",
+                    )
+                    .await?,
+                })
+            }
         })
         .await
     }
@@ -1508,10 +1833,11 @@ async fn transition_tx(
 }
 
 /// One Immediate transaction of a flow step: the optional compare-and-set of the task status,
-/// the row writes in order, and the events in order.
+/// the preconditions, the row writes in order, and the events in order.
 async fn commit_step_tx(
     conn: &Connection,
     change: Option<&StatusChange>,
+    preconditions: &[Precondition],
     writes: &[RowWrite],
     events: &[StepEvent],
     now: &str,
@@ -1548,6 +1874,9 @@ async fn commit_step_tx(
         )
         .await?;
     }
+    for condition in preconditions {
+        check_precondition(conn, condition).await?;
+    }
     for write in writes {
         apply_write(conn, write).await?;
     }
@@ -1557,6 +1886,133 @@ async fn commit_step_tx(
         records.push(append_draft(conn, draft).await?);
     }
     Ok(records)
+}
+
+/// Checks the table and column names of one precondition.
+fn validate_precondition(condition: &Precondition) -> Result<()> {
+    if let Precondition::RowExists { table, filters, .. } = condition {
+        if !is_doc_table(table)
+            || filters.is_empty()
+            || !filters.iter().all(|(column, _)| is_identifier(column))
+        {
+            return Err(doc_error(
+                ErrorCode::InvalidArg,
+                "非法的表名或列名",
+                "只能检查文档任务表的合法列",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates one precondition on the rows of the open transaction.
+async fn check_precondition(conn: &Connection, condition: &Precondition) -> Result<()> {
+    match condition {
+        Precondition::RowExists {
+            table,
+            filters,
+            code,
+            message,
+            hint,
+        } => {
+            let (clause, bound) = where_clause(filters, 1);
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE {clause}");
+            if query_i64(conn, sql.as_str(), bound).await? == 0 {
+                return Err(doc_error(*code, message, hint));
+            }
+        }
+        Precondition::NoApplyingPlan { task_id } => {
+            let applying = query_i64(
+                conn,
+                "SELECT COUNT(*) FROM doc_task_plans WHERE task_id = ?1 AND status = ?2",
+                params![task_id.as_str(), PlanStatus::Applying.as_str()],
+            )
+            .await?;
+            if applying > 0 {
+                return Err(doc_error(
+                    ErrorCode::GuardFailed,
+                    "存在正在应用的方案，请先恢复",
+                    "检查守卫条件后重试",
+                ));
+            }
+        }
+        Precondition::NoDependencyPath { from, to } => {
+            let rows = text_rows(
+                conn,
+                "SELECT task_id, depends_on FROM doc_task_deps",
+                (),
+                2,
+            )
+            .await?;
+            let mut next: HashMap<String, Vec<String>> = HashMap::new();
+            for row in rows {
+                next.entry(row[0].clone()).or_default().push(row[1].clone());
+            }
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            let mut pending = vec![from.clone()];
+            while let Some(node) = pending.pop() {
+                if node == *to {
+                    return Err(cycle_error().into());
+                }
+                if seen.insert(node.clone()) {
+                    pending.extend(next.get(&node).into_iter().flatten().cloned());
+                }
+            }
+        }
+        Precondition::LineageNotConfirmed { old_file_id } => {
+            let confirmed = query_i64(
+                conn,
+                "SELECT COUNT(*) FROM doc_file_lineage WHERE old_file_id = ?1 AND state = 'confirmed'",
+                params![old_file_id.as_str()],
+            )
+            .await?;
+            if confirmed > 0 {
+                return Err(doc_error(
+                    ErrorCode::GuardFailed,
+                    "旧文件已有确认的谱系",
+                    "旧文件只能对应一个新文件",
+                ));
+            }
+        }
+        Precondition::TaskContentHash { task_id, expected } => {
+            let row = text_rows(
+                conn,
+                "SELECT t.title, t.description, m.anchor_id, CAST(m.priority AS TEXT), m.owner, m.visibility FROM doc_tasks t JOIN doc_task_meta m ON m.task_id = t.id WHERE t.id = ?1",
+                params![task_id.as_str()],
+                6,
+            )
+            .await?;
+            let Some(row) = row.into_iter().next() else {
+                return Err(doc_error(ErrorCode::NotFound, "未找到任务", "确认任务 ID"));
+            };
+            let deps: Vec<String> = text_rows(
+                conn,
+                "SELECT depends_on FROM doc_task_deps WHERE task_id = ?1",
+                params![task_id.as_str()],
+                1,
+            )
+            .await?
+            .into_iter()
+            .map(|mut dep| dep.remove(0))
+            .collect();
+            let priority: i64 = row[3].parse().map_err(|_| {
+                doc_error(
+                    ErrorCode::Integrity,
+                    "存储的取值不合法",
+                    "运行 doc verify 检查数据库",
+                )
+            })?;
+            let current = task_edit_hash(&row[0], &row[1], &row[2], priority, &row[4], &row[5], &deps);
+            if current != *expected {
+                return Err(doc_error(
+                    ErrorCode::StaleSubject,
+                    "展示后主体已变化",
+                    "重新查看后再确认",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn conflict() -> anyhow::Error {
@@ -1716,6 +2172,72 @@ async fn backfill_tx(conn: &Connection, now: &str) -> Result<BackfillReport> {
     Ok(report)
 }
 
+/// True when `backfill_tx` would import something, or when the backfill never ran. Reads only;
+/// the checks mirror the steps of `backfill_tx`.
+async fn backfill_pending(conn: &Connection) -> Result<bool> {
+    let runs = query_opt_i64(
+        conn,
+        "SELECT value FROM doc_counters WHERE name = 'backfill_v4'",
+        (),
+    )
+    .await?;
+    if runs.unwrap_or(0) == 0 {
+        return Ok(true);
+    }
+    for sql in [
+        "SELECT COUNT(*) FROM doc_tasks t WHERE NOT EXISTS (SELECT 1 FROM doc_anchors a WHERE a.file_id = t.file_id AND a.base_version_id = t.base_version_id AND a.section_key = t.anchor_section)",
+        "SELECT COUNT(*) FROM annotations n WHERE NOT EXISTS (SELECT 1 FROM doc_anchors a WHERE a.file_id = n.file_id AND a.base_version_id = n.base_version_id AND a.section_key = n.section_key)",
+        "SELECT COUNT(*) FROM doc_tasks t WHERE NOT EXISTS (SELECT 1 FROM doc_task_meta m WHERE m.task_id = t.id)",
+        "SELECT COUNT(*) FROM annotations a WHERE NOT EXISTS (SELECT 1 FROM doc_annotation_meta m WHERE m.annotation_id = a.id)",
+    ] {
+        if query_i64(conn, sql, ()).await? > 0 {
+            return Ok(true);
+        }
+    }
+    let imported: BTreeSet<String> = text_rows(
+        conn,
+        "SELECT id FROM doc_task_events WHERE id LIKE 'legacy:%'",
+        (),
+        1,
+    )
+    .await?
+    .into_iter()
+    .map(|mut row| row.remove(0))
+    .collect();
+    let governance = text_rows(conn, "SELECT id FROM governance_events", (), 1).await?;
+    if governance
+        .iter()
+        .any(|row| !imported.contains(&format!("{LEGACY_ID_PREFIX}{}", row[0])))
+    {
+        return Ok(true);
+    }
+    let legacy_status = text_rows(
+        conn,
+        "SELECT t.id, t.status FROM doc_tasks t JOIN doc_task_meta m ON m.task_id = t.id WHERE m.source_kind = 'legacy'",
+        (),
+        2,
+    )
+    .await?;
+    for row in legacy_status {
+        let imported = query_i64(
+            conn,
+            "SELECT COUNT(*) FROM doc_task_events WHERE task_id = ?1 AND kind = 'dt.task.imported'",
+            params![row[0].as_str()],
+        )
+        .await?;
+        let replayed = query_text(
+            conn,
+            "SELECT to_status FROM doc_task_events WHERE task_id = ?1 AND to_status <> '' ORDER BY seq DESC LIMIT 1",
+            params![row[0].as_str()],
+        )
+        .await?;
+        if imported == 0 || replayed.as_deref() != Some(row[1].as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn imported_draft(task_id: &str, file_id: &str, status: &str, now: &str) -> Draft {
     Draft {
         id: new_id(),
@@ -1849,6 +2371,11 @@ fn validate_write(write: &RowWrite) -> Result<()> {
             table,
             filters,
             values,
+        }
+        | RowWrite::UpdateOneWhere {
+            table,
+            filters,
+            values,
         } => (
             *table,
             values.as_slice(),
@@ -1892,6 +2419,32 @@ fn where_clause(filters: &[(&'static str, Value)], first: usize) -> (String, Vec
         .collect();
     let bound: Vec<Value> = filters.iter().map(|(_, value)| value.clone()).collect();
     (clause.join(" AND "), bound)
+}
+
+async fn execute_update_where(
+    conn: &Connection,
+    table: &str,
+    filters: &[(&'static str, Value)],
+    values: &[(&'static str, Value)],
+    require_one: bool,
+) -> Result<()> {
+    let assignments: Vec<String> = values
+        .iter()
+        .enumerate()
+        .map(|(index, (column, _))| format!("{column} = ?{}", index + 1))
+        .collect();
+    let (clause, filter_values) = where_clause(filters, values.len() + 1);
+    let sql = format!(
+        "UPDATE {table} SET {} WHERE {clause}",
+        assignments.join(", ")
+    );
+    let mut bound: Vec<Value> = values.iter().map(|(_, value)| value.clone()).collect();
+    bound.extend(filter_values);
+    let changed = conn.execute(sql.as_str(), bound).await?;
+    if require_one && changed != 1 {
+        return Err(conflict());
+    }
+    Ok(())
 }
 
 /// Parses a stored enumerated value. An unknown value is an integrity error.
@@ -1966,22 +2519,12 @@ async fn apply_write(conn: &Connection, write: &RowWrite) -> Result<()> {
             table,
             filters,
             values,
-        } => {
-            let assignments: Vec<String> = values
-                .iter()
-                .enumerate()
-                .map(|(index, (column, _))| format!("{column} = ?{}", index + 1))
-                .collect();
-            let (clause, filter_values) = where_clause(filters, values.len() + 1);
-            let sql = format!(
-                "UPDATE {table} SET {} WHERE {clause}",
-                assignments.join(", ")
-            );
-            let mut bound: Vec<Value> = values.iter().map(|(_, value)| value.clone()).collect();
-            bound.extend(filter_values);
-            conn.execute(sql.as_str(), bound).await?;
-            Ok(())
-        }
+        } => execute_update_where(conn, table, filters, values, false).await,
+        RowWrite::UpdateOneWhere {
+            table,
+            filters,
+            values,
+        } => execute_update_where(conn, table, filters, values, true).await,
         RowWrite::Delete { table, filters } => {
             let (clause, bound) = where_clause(filters, 1);
             let sql = format!("DELETE FROM {table} WHERE {clause}");

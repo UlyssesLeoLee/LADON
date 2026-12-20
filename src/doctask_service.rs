@@ -13,9 +13,10 @@ use crate::doctask_model::{
     MAX_TARGET_FILE_BYTES, MAX_TASK_RATIONALE_CHARS, MAX_TITLE_CHARS, MIN_HEX_PREFIX_CHARS,
 };
 use crate::doctask_outline::{self, Clause, Outline};
+pub use crate::doctask_model::task_edit_hash;
 use crate::doctask_store::{
     AnchorFingerprint, AnnotationRow, BaselineRow, DocStore, NewAnnotation, NewEvent, NewTask,
-    RowWrite, TaskRow,
+    Precondition, RowWrite, StepEvent, TaskRow,
 };
 use crate::engine::Engine;
 use crate::model::{FileRecord, VersionRecord};
@@ -262,7 +263,7 @@ impl<'a> DocTaskService<'a> {
     pub async fn open(engine: &'a Engine, caller: Caller) -> Result<DocTaskService<'a>> {
         engine.store.ensure_schema(false).await?;
         let ds = DocStore::new(engine.store.clone());
-        ds.backfill().await?;
+        ds.backfill_if_needed().await?;
         Ok(Self::build(engine, ds, caller))
     }
 
@@ -786,8 +787,10 @@ impl<'a> DocTaskService<'a> {
         })
     }
 
-    /// Edits the attributes of a task. The task content hash must equal `expected_hash`. The
-    /// event records the SHA-256 and length of each changed text field. Human only.
+    /// Edits the attributes of a task. The task edit hash (`task_edit_hash`) must equal
+    /// `expected_hash`; it is compared again inside the write transaction, so a concurrent change of
+    /// a shown field fails the edit with `E_STALE_SUBJECT`. The event records the SHA-256 and
+    /// length of each changed text field. Human only.
     pub async fn edit_task(
         &self,
         handle: &str,
@@ -812,11 +815,13 @@ impl<'a> DocTaskService<'a> {
         let row = find_task(&rows, handle, self.caller.principal)?;
         let deps = self.dependencies().await?;
         let prerequisites = deps.get(&row.id).cloned().unwrap_or_default();
-        let current = task_content_hash(
+        let current = task_edit_hash(
             &row.title,
             &row.description,
             &row.anchor_id,
             row.priority,
+            &row.owner,
+            &row.visibility,
             &prerequisites,
         );
         if current != expected_hash {
@@ -900,7 +905,17 @@ impl<'a> DocTaskService<'a> {
             claimed_session: String::new(),
             payload_json: json!({ "changed": changes }).to_string(),
         };
-        self.ds.write_with_event(&writes, &event).await?;
+        let precondition = Precondition::TaskContentHash {
+            task_id: row.id.clone(),
+            expected: expected_hash.to_string(),
+        };
+        let step = StepEvent {
+            id: Uuid::new_v4().to_string(),
+            event,
+        };
+        self.ds
+            .commit_step_checked(None, &[precondition], &writes, &[step])
+            .await?;
         let fresh_rows = self.ds.tasks().await?;
         let fresh = fresh_rows
             .iter()
@@ -1499,8 +1514,8 @@ pub fn hash_prefix_matches(prefix: &str, full: &str) -> bool {
             .starts_with(&prefix.to_ascii_lowercase())
 }
 
-/// SHA-256 of the task fields that an edit shows: title, description, anchor, priority and the
-/// sorted prerequisites.
+/// SHA-256 of title, description, anchor, priority and the sorted prerequisites. It omits owner
+/// and visibility, so `edit_task` no longer accepts it: an edit compares `task_edit_hash`.
 pub fn task_content_hash(
     title: &str,
     description: &str,

@@ -2,7 +2,7 @@
 
 Source: `src/doctask_cli.rs`
 
-Source-SHA256: `541cba47ebecec14188937567bde6fd71414dd63efd9eb23b15fae243949db23`
+Source-SHA256: `eaa3a0465c1ab3a126bbc6b52755f6510be4907d28063859346e9787611a7e1f`
 
 ## Test Strategy
 
@@ -23,6 +23,8 @@ Each test workspace is a `tempfile` directory with `Engine::init`. Each one runs
 | TC-934 | `tc934_human_only_refused_without_console` | `src/doctask_cli.rs` | Piped `FakeIo` (both console flags false); `approve T-1 --comment x`, `baseline add a.md`, `edit T-1 --title x --yes --expect-hash deadbeef`, `reject T-1 --comment x` | Each returns exit 5 before any service call; the number of events is unchanged; no prompt is read |
 | TC-935 | `tc935_typed_and_reason_confirmation` | `src/doctask_cli.rs` | Console answers: `t-1` and `T-1 ` (approve, not exact); `T-1` (approve, exact); `reject --comment ""` with a `y` answer queued; `cancel` with `n`; `dismiss` with `Y`; `cancel` with `y` | Non-exact typed answers abandon with `"written":false` and no event; the exact handle approves the task to `working`; an empty reason is `E_INVALID_ARG` (exit 4) with no prompt read; `n` and the capital `Y` abandon; `y` cancels the task to `cancelled` |
 | TC-936 | `tc936_plan_new_approve_reject_analysis_only` | `src/doctask_cli.rs` | Workspace with one baseline; tasks `T-1` and `T-2` each moved to `analysis` and given `plan new --summary` (no edit options); `approve T-1` with the typed handle; `reject T-2 --comment` with `y`; `plan show T-1 1` | Both plans have `plan_no` 1 and no target file; the approved task is `working`; the rejected task returns to `analysis` (T4); the command runs with no `EditPlanSupport` registered |
+| — | `cli_output_sanitises_stored_text` | `src/doctask_cli.rs` | Task 1 with an analysis-only plan; the title set by SQL to `Ti\u0007tle\u202Ex\u200By`, the description to `one\u0007` + line feed + `two`, the plan summary to `Sum\u0007\u202Emary` + line feed + `next`; then `doc list`, `doc show T-1`, `doc inbox` and `doc plan show T-1` on a pipe | Exit 0 each; standard output holds none of U+0007, U+202E, U+200B and holds `<U+0007>`; `plan show` prints the summary cell as `Sum<U+0007><U+202E>mary next` on one line; `show` prints `Ti<U+0007>tle<U+202E>x<U+200B>y` and keeps the description's line feed (`one<U+0007>` then `two`) |
+| — | `cli_apply_uses_the_plan_layer_check` | `src/doctask_cli.rs` | Task 1 with an approved analysis-only plan; `doc apply T-1` on a console | Exit code of `E_INVALID_ARG`; standard error carries the plan-layer message `只分析方案无需应用到文件`; no console answer is read |
 | TC-937 | `it_061_legacy_annotate_task_lines` | `tests/it_doctask_cli.rs` | `annotate_legacy` on `a.md` at `ROOT`; `annotate_legacy` at the unknown section `Nope`; `task_legacy` with a title and a description | Each annotate call returns 0 and prints `annotation id: ` on standard output, including the unknown section; the task call returns 0, prints `task id: ` on standard output and the `T-1` hint with `ladon doc show T-1` on standard error |
 | TC-938 | `it_938_entry_arms_are_single_calls` | `tests/it_doctask_cli.rs` | Source text of `src/entry.rs` and `src/main.rs` read through `CARGO_MANIFEST_DIR`; the bodies of the `Command::Annotate`, `Command::Task` and `Command::Doc(args)` arms | Each arm calls `doctask_cli::` and contains none of the tokens `store.`, `SELECT`, `INSERT`, `UPDATE`, `DELETE` or `sql`; `main.rs` makes one call to `main_entry` |
 | TC-939 | `it_939_one_shot_flow_in_process` | `tests/it_doctask_cli.rs` | Workspace with migration and the baseline; `note`; `new`; `status analysis`; `plan new`; `approve` (typed); `evidence add`; `status verification --summary`; `close` (typed); `verify`; `history`; `list --all`; `show --json`; `anchors`; `export nema --all` | Every step exits 0; `list --all` shows `T-1`; the JSON of `show` parses with `ok` true and contains the status `done`; one `.nema` file is written under `.ladon/exports` |
@@ -70,3 +72,5 @@ Each test workspace is a `tempfile` directory with `Engine::init`. Each one runs
 | Case ID | Input / Setup | Expected Outcome | Test Location |
 | --- | --- | --- | --- |
 | TC-1048 | A workspace with `a.md` captured and a baseline, a note and a task on it; then `a.md` is added to the root rules after the capture, and `doc export report` runs without `--include-sensitive`, and again with it. | The first report does not mention `a.md`; the second report does. | tests/it_doctask_cli.rs::it_940_export_omits_a_file_excluded_after_capture |
+
+- `tc987_cli_registry_covers_every_subcommand_once`

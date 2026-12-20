@@ -2,7 +2,7 @@
 
 Source: `src/doctask_cli.rs`
 
-Source-SHA256: `541cba47ebecec14188937567bde6fd71414dd63efd9eb23b15fae243949db23`
+Source-SHA256: `eaa3a0465c1ab3a126bbc6b52755f6510be4907d28063859346e9787611a7e1f`
 
 ## Responsibility
 
@@ -96,6 +96,11 @@ pub struct SystemIo;                             // the process standard streams
 - Confirmation prompts are written to standard error in both modes, and only on a console, because a prompt is reached only when both streams are consoles.
 - A human-only command refused on a pipe writes no prompt. Its refusal is the `E_NOT_INTERACTIVE` envelope on standard output in JSON mode, and in text mode the `render_error` text on standard error.
 - Errors in text mode: `render_error` output (`错误[CODE]: 消息` and `提示: …`) on standard error.
+- Stored text in text mode: every value read from the database or produced by an agent (task titles, descriptions, owners, paths, section keys and clause titles, plan summaries and options, diff lines, annotation text and authors, link targets, version reasons, event actors, schedule reasons, verify details, anchor sections, lineage evidence, recover summaries, file-discovery results) passes the shared display sanitiser before it is printed, on result lines and on confirmation previews alike. A value inside a single table or summary line goes through `doctask_render::cell` (hazards become `<U+XXXX>` markers, and line feed and tab become spaces so the row stays one line); a multi-line body (the clause text of `doc clause`, the task description of `doc show`, plan diff lines) goes through `doctask_model::sanitize_display`, which keeps line feed and tab. Pre-rendered screens (`render_approval`, `render_error`) are already sanitised by `doctask_render` and are printed as they are. JSON output is not altered: its serializer escapes control characters.
+
+### Apply checks
+
+`doc apply` selects the plan it previews with `doctask_plan::applicable_plan`, the same function `apply_plan` uses: the latest plan of the task must exist (`E_NOT_FOUND`), carry an edit (`E_INVALID_ARG`), not be `applying` (`E_TRANSITION_DENIED`, run `doc recover` first) and be `approved` (`E_TRANSITION_DENIED`). The command keeps no copy of these checks or their messages; a refusal is printed before any preview or confirmation.
 
 ### Exit codes
 
@@ -210,3 +215,6 @@ Task handles (`T-12`, `12`, a full UUID, or a hexadecimal prefix of at least eig
 - Human-only confirmation for the object classes does not re-enter the service with a display token. The service re-reads the subject it compares against, as the service operations define.
 - The close subject is computed in the command because the inbox shows the plan hash alone while the flow compares the evidence hash.
 - The legacy commands migrate on open. Read-only `doc` commands do not migrate.
+
+## WP17 Shared Console Registry
+- Exports `DocCmdSpec`, `DOC_COMMANDS` (37 `DocCmd` variants), `resolve_console_alias`, `is_human_only_cmd`, and `try_parse_doc`.

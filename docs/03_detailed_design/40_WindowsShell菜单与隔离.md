@@ -6,7 +6,7 @@ REQ-051/052/053/054/065/071。目标为 **用户设备上 Explorer 右键可用�
 ## 2. 技术堆栈
 | 层 | 实现 | 状态 |
 |---|---|---|
-| Rust CLI / Slint UI | 请求右键资源；UI 线程发起异步 shell-host 任务 | CLI 命令已接线；Slint UI 尚未接线 |
+| Rust CLI / Slint UI | 请求右键资源；UI 线程发起异步 shell-host 任务 | CLI 命令已接线（含 `0x7003` 新控制台）；Slint UI 尚未接线 |
 | Rust Shell Host | 子进程 `ladon shell-host-internal` | 已提供源码，Windows 未编译验证 |
 | Win32 FFI | `native/shell_menu.cpp`, `build.rs` 编译静态桥接库 | 已提供 C++ 源码，未实机验证 |
 | 传统 Shell | `SHParseDisplayName→SHBindToParent→IShellFolder::GetUIObjectOf(IID_IContextMenu)` | 单资源支持代码 |
@@ -43,14 +43,14 @@ end
 ## 4. LADON 命令与安全
 - `0x7001` 添加为敏感文件：先验证文件位于当前 Workspace 且没有跟随外部软链接；把 root-anchored 规则原子写入 `.LADONignore`；之后热更新策略。旧云端副本需另行创建清理任务，**不会因为新增规则自动消失**。
 - `0x7002` 查看完整历史：映射 FileRef → Turso 时间线，显示事件/版本、云端存储状态和 Diff；CLI Shell host 目前仅返回提示，GUI 未接线。
-- `0x7003` 文档即任务：打开选中文档与条款任务，未做 GUI 接线。
+- `0x7003` 文档即任务：CLI `shell-host-internal` 通过 `Host::open_document_task_console` 直接调用 `current_exe()` 以离散参数 `["--root", root, "console", "--open", file]`（不经过 `cmd.exe`，保留 `&`、`^`、`%` 等路径元字符）及 Windows `CREATE_NEW_CONSOLE` 启动交互控制台并打开指定文件条款大纲；Slint GUI 仍未接线。
 - `0x7004` 在 Explorer 中打开：兼容回退。
 - Shell 命令不可绕过 LADON 管控：外部程序实际修改文件后由 watcher 捕获，未知来源标记 `external/unknown`。不能拦截扩展对用户磁盘的所有操作，不应声称全面事务化。
 
 ## 5. 扩展安全隔离
 - **必须使用独立 Shell Host**：经典 Shell 扩展在宿主进程内执行不可信 COM DLL，Rust 的所有权保证对其无效。
 - GUI 不 `.wait()` 子进程；通过异步状态回调设置 2 秒弹出反馈、15 秒默认可取消超时（执行中的第三方命令除外，需谨慎终止）；Shell Host 退出后再打开主应用操作菜单。
-- 当前 CLI 子进程隔离已接线，但 GUI 生命周期与超时未接线，故整体仍为 `Partial`。
+- 当前 CLI 子进程隔离与 `0x7003` 控制台唤醒已接线，但 GUI 生命周期与超时未接线，故整体仍为 `Partial`。
 - 在 Shell Host 失败时，直接选择“用 Windows Explorer 打开”，防止功能丢失；对现代扩展不声称完全同屏呈现。
 
 ## 6. 兼容矩阵（必须在 Windows 11 实机记录结果）

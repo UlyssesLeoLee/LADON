@@ -2,13 +2,15 @@
 
 Source: `src/doctask_flow.rs`
 
-Source-SHA256: `3ab7bdfb81393b6dffff8ca30d123e56ce04dfa13e4a219598f7dcb3a5b21f70`
+Source-SHA256: `ff1eb1e3e4fd6caf0f85603817c3ca23f54c3965051d6f5fc7407a8e8772ab86`
 
 ## Responsibility
 
 `doctask_flow` is the workflow layer of the document-task module. It moves a task through the state machine of design section 4.2 (T1 to T11), records the approval and rejection of plans, adopts and dismisses agent proposals, manages dependencies, links, evidence, the agent quotas, the owner inbox, the parallel schedule and the verification of the governance chain.
 
 Every state change is one call to `DocStore::commit_step`: the compare-and-set of the task status, the row writes and the governance events are applied in one `BEGIN IMMEDIATE` transaction. Event ids, and the ids of rows that refer to them, are chosen before the transaction starts, so a retried transaction writes the same rows. A refused operation writes nothing.
+
+The snapshot that the guards run on is read outside that transaction, so every guard that a concurrent writer can invalidate is checked again inside it (design 57 4.2): `rework` (T8) and `cancel` (T9) commit through `commit_step_checked` with `Precondition::NoApplyingPlan`, so a plan that `doc apply` moved to `applying` after the snapshot fails the step with the guard's `E_GUARD_FAILED`; `add_dependency` commits with `Precondition::NoDependencyPath { from: target, to: task }`, so two additions prepared on the same snapshot cannot close a cycle (`E_DEP_CYCLE`); `approve`, `reject` and the stale path of guard 4 update the plan row with `RowWrite::UpdateOneWhere` filtered on `id` and `status = 'submitted'`, so a plan that was rejected, superseded or approved meanwhile (an ABA return of the task to `approval`) fails the step with `E_CONFLICT` and stays as it is.
 
 The module decides what may run. Principal checks use `doctask_model::authorize` for the operations of the authorization table and `doctask_model::lookup_transition` for transitions. Guards are evaluated with `doctask_model::check_guards` on a `GuardInput` filled from the stored rows. The module holds no SQL: every table access goes through `DocStore`. It writes no file: the controlled write of an edit plan belongs to the plan module (WP14), reached through `EditPlanSupport`.
 
@@ -43,7 +45,7 @@ The component validates the target (file type, section, size) and computes the t
 
 `DocFlow<'a>` holds the engine reference, a `DocStore`, the `Caller`, a boxed `TransferGate` (`EngineGate` unless replaced) and an optional boxed `EditPlanSupport`.
 
-- `DocFlow::open(engine, caller)` applies the schema and runs the legacy backfill, as `DocTaskService::open` does. `DocFlow::attach(engine, caller)` writes nothing and fails with `E_SCHEMA_OUTDATED` when migration 4 is not recorded.
+- `DocFlow::open(engine, caller)` applies the schema and runs `DocStore::backfill_if_needed`, as `DocTaskService::open` does: a full backfill only while legacy rows are pending, no write otherwise. `DocFlow::attach(engine, caller)` writes nothing and fails with `E_SCHEMA_OUTDATED` when migration 4 is not recorded.
 - `with_gate(gate)` replaces the gate; `with_edit_support(component)` registers the edit component.
 
 Result types: `Step { task_id, handle, from, to, events }`, where `events` lists the `seq` of the events written, in order, and `from` and `to` are empty for operations that do not change the status; `PlanRef { id, plan_no, plan_hash, existing, step }`, where `step` is absent when `existing` is true; `ScheduleView { schedule, hidden }`; `Inbox { approvals, verifications, proposals }` of `TaskBrief { handle, title, status, plan_hash }`; `VerifyReport { findings, ok }` of `Finding { code, level, task, seq, detail }`.
@@ -82,6 +84,8 @@ Payloads: approval events carry the approval id, the kind, the decision, the sub
 
 `approve` evaluates the guards before any write. When the only failing guard is guard 4 (`StalePlan`), the flow commits the stale path of T11 in the same transaction as the supersession of the plan, and then returns `E_STALE_PLAN`. The committed state is the result: the plan is `superseded`, the task is in `analysis`, and the transition event has actor `system`.
 
+`expire_stale_plan(handle)` is the pre-confirmation part of guard 4 used by the approve commands: after the principal, adoption and state checks it takes the latest plan, writes nothing and returns `Ok` when that plan is not `submitted` or is not stale, and otherwise commits the same stale path (plan `superseded`, T11) and returns `E_STALE_PLAN`. It does not evaluate the other T3 guards, which `approve` runs after the confirmation; a store error of the staleness check or of the write propagates.
+
 Guard 4 applies to an edit plan only. It fails when the ledger's latest version of the target is not `expected_version_id`, when the file cannot be read, when it is larger than 8 MiB, or when the digest of its bytes is not `expected_hash`.
 
 Acceptance (T6). An evidence row qualifies when its kind is `test_run`, `report` or `note`, its result is `pass`, no evidence row with result `fail` follows it in chain order, and its actor is human or its id is listed in `accept_agent`. Chain order is the `seq` of the event that wrote the row. An id in `accept_agent` must name an evidence row of this task with those kinds, result `pass` and actor agent; otherwise the call fails with `E_INVALID_ARG`. A waiver reason must be non-empty.
@@ -100,7 +104,7 @@ The anchor is settled (guard 3) when `baseline_id` is set and the anchor state i
 
 - The two references must differ (`E_INVALID_ARG`). The target must be visible to the principal (`E_DEP_DANGLING` otherwise). The edge must be new (`E_INVALID_ARG`).
 - The agent may add an edge only to a task that its own session created as an agent task (otherwise `E_HUMAN_ONLY`), and at most `MAX_AGENT_DEPENDENCIES` edges per task (otherwise `E_QUOTA`). The creation call of an agent task with its declared dependencies is the creation path of WP13, which calls this operation for each declared dependency right after creating the task; the flow enforces the ownership and the cap.
-- The cycle check runs `schedule_batches` over every task with its stored edges and the new edge; a cycle returns `E_DEP_CYCLE`.
+- The cycle check runs `schedule_batches` over every task with its stored edges and the new edge; a cycle returns `E_DEP_CYCLE`. The commit checks reachability again on the edges stored at commit time (`Precondition::NoDependencyPath`), with the same error.
 
 `remove_dependency(handle, depends_on)` is human-only. It deletes the edge row and writes `dt.dep.removed`. An edge is written by `dt.dep.added`.
 

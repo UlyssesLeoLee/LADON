@@ -1062,3 +1062,67 @@ async fn it_050_backfill_after_legacy_use_imports_new_rows_and_status() {
     assert!(ds.status_drift().await.unwrap().is_empty());
     assert_eq!(ds.verify_chain().await.unwrap(), None);
 }
+
+#[tokio::test]
+async fn it_050_backfill_if_needed_is_a_no_op_once_imported() {
+    let (_tmp, store, file_id, t1, t2) = legacy_fixture().await;
+    store.ensure_schema(false).await.unwrap();
+    let ds = DocStore::new(store.clone());
+    let conn = raw(&store).await;
+    let runs = "SELECT value FROM doc_counters WHERE name = 'backfill_v4'";
+
+    let first = ds.backfill_if_needed().await.unwrap();
+    assert_eq!(first.map(|report| report.tasks_imported), Some(2));
+    assert_eq!(scalar_i64(&conn, runs).await, 1);
+    let events = ds.events().await.unwrap().len();
+
+    // Nothing pending: no write transaction, no counter bump, no event.
+    assert_eq!(ds.backfill_if_needed().await.unwrap(), None);
+    assert_eq!(ds.backfill_if_needed().await.unwrap(), None);
+    assert_eq!(scalar_i64(&conn, runs).await, 1);
+    assert_eq!(ds.events().await.unwrap().len(), events);
+
+    // A status changed by the earlier binary is pending again and imported once.
+    store
+        .set_task_status(&t2, "working", "human")
+        .await
+        .unwrap();
+    let report = ds.backfill_if_needed().await.unwrap().expect("drift is pending");
+    assert_eq!(report.events_imported, 1);
+    assert_eq!(scalar_i64(&conn, runs).await, 2);
+    assert_eq!(ds.backfill_if_needed().await.unwrap(), None);
+
+    // So is a task created by the earlier binary.
+    let version_id = scalar_text(
+        &conn,
+        &format!("SELECT base_version_id FROM doc_tasks WHERE id = '{t1}'"),
+    )
+    .await;
+    store
+        .create_task(&file_id, "H1:A#1", &version_id, "Title three", "d")
+        .await
+        .unwrap();
+    let report = ds.backfill_if_needed().await.unwrap().expect("a new legacy task");
+    assert_eq!(report.tasks_imported, 1);
+    assert_eq!(ds.backfill_if_needed().await.unwrap(), None);
+    assert_eq!(ds.verify_chain().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn it_050_backfill_if_needed_runs_once_on_an_empty_library() {
+    let f = fresh().await;
+    assert_eq!(
+        f.ds.backfill_if_needed().await.unwrap(),
+        Some(BackfillReport::default())
+    );
+    assert_eq!(f.ds.backfill_if_needed().await.unwrap(), None);
+    let conn = raw(&f.store).await;
+    assert_eq!(
+        scalar_i64(
+            &conn,
+            "SELECT value FROM doc_counters WHERE name = 'backfill_v4'"
+        )
+        .await,
+        1
+    );
+}

@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use ladon_explorer::{
     doctask_model::{sha256_hex, DocError, ErrorCode, SourceKind, Visibility},
     doctask_service::{
-        confirm_yes, hash_prefix_matches, task_content_hash, Caller, DocTaskService, EngineGate,
+        confirm_yes, hash_prefix_matches, task_edit_hash, Caller, DocTaskService, EngineGate,
         Shown, TaskEdit, TaskSpec, TransferGate,
     },
     doctask_store::DocStore,
@@ -619,11 +619,13 @@ async fn tc876_agent_events_omit_payload() {
         .await
         .unwrap();
     let card = human.show_task(&task.handle).await.unwrap();
-    let expected = task_content_hash(
+    let expected = task_edit_hash(
         &card.task.title,
         &card.task.description,
         &card.task.anchor_id,
         card.task.priority,
+        &card.task.owner,
+        &card.task.visibility,
         &[],
     );
     human
@@ -722,11 +724,13 @@ async fn tc878_expected_subject_guards() {
         "Secret Title"
     );
 
-    let current = task_content_hash(
+    let current = task_edit_hash(
         &card.task.title,
         &card.task.description,
         &card.task.anchor_id,
         card.task.priority,
+        &card.task.owner,
+        &card.task.visibility,
         &[],
     );
     let edited = human

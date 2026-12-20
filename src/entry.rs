@@ -2,10 +2,12 @@
 //! reach the operating system. Every external effect is reached through the [`Host`] trait.
 use crate::{
     agent_api::{self, AgentApi},
+    console,
     doctask_cli::{self, DocArgs},
     doctask_mcp,
     engine::{normalise_relative, Engine},
     google_oauth,
+    hermes,
     model::FileRecord,
     nema,
     policy::{self, is_root_rule_event, needs_full_scan},
@@ -125,6 +127,10 @@ pub enum Command {
         #[arg(long)]
         global_ignore: Option<PathBuf>,
     },
+    /// Hermes CLI diagnostics, manual configuration printing, and session history.
+    Hermes(hermes::HermesArgs),
+    /// Interactive or scripted LADON document-task console.
+    Console(console::ConsoleArgs),
     Plan {
         version_id: String,
     },
@@ -136,6 +142,9 @@ pub enum Command {
         provider: Option<String>,
         #[arg(long)]
         destination: Option<PathBuf>,
+        /// Actor recorded on the version the restore creates.
+        #[arg(long, default_value = "human")]
+        actor: String,
     },
     Archive {
         version_id: String,
@@ -229,6 +238,31 @@ pub trait Host: Sync {
     fn open_in_explorer(&self, path: &Path) -> Result<()>;
     /// Runs the shell host branch for a file in the current process.
     fn run_isolated_host(&self, path: &Path) -> Result<ShellResult>;
+    /// Launches an interactive document-task console window focused on `path` (`0x7003`, `WP18`).
+    fn open_document_task_console(&self, root: &Path, path: &Path) -> Result<()>;
+}
+
+/// Builds the direct process invocation for `ladon --root <root> console --open <path>` without
+/// shell wrapping so Windows `cmd.exe` metacharacters (`&`, `^`, `%`) in paths are never parsed;
+/// on Windows, sets `CREATE_NEW_CONSOLE` (`0x0000_0010`) so a fresh console window opens (`WP18`).
+pub fn build_document_task_console_command(
+    exe: &Path,
+    root: &Path,
+    path: &Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--root")
+        .arg(root)
+        .arg("console")
+        .arg("--open")
+        .arg(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    cmd
 }
 
 /// The real external effects.
@@ -317,6 +351,12 @@ impl Host for SystemHost {
 
     fn run_isolated_host(&self, path: &Path) -> Result<ShellResult> {
         shell::run_isolated_host(path)
+    }
+
+    fn open_document_task_console(&self, root: &Path, path: &Path) -> Result<()> {
+        let exe = std::env::current_exe()?;
+        build_document_task_console_command(&exe, root, path).spawn()?;
+        Ok(())
     }
 }
 
@@ -437,8 +477,19 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
             let record = resolve_record(engine, &file).await?;
             let valid = engine.store.verify_chain(&record.id).await?;
             println!("event chain {}", if valid { "VALID" } else { "BROKEN" });
+            // The stored content is checked too; a healthy file prints only the chain line.
+            let content = engine.verify_content(&record.id).await?;
+            for number in &content.mismatched {
+                println!("content MISMATCH: version {number} does not hash to its recorded content hash");
+            }
+            for number in &content.missing {
+                println!("content MISSING: version {number} is neither in the local store nor archived");
+            }
             if !valid {
                 bail!("history chain damaged");
+            }
+            if !content.is_intact() {
+                bail!("stored content damaged");
             }
         }
         Command::Diff { from, to } => {
@@ -546,19 +597,33 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
                 return Err(Reported { code }.into());
             }
         }
-        Command::Plan { version_id } => println!("{}", engine.restore_plan(&version_id).await?),
+        Command::Plan { version_id } => {
+            let plan = engine.restore_plan(&version_id).await?;
+            let sections_text = if plan.changed_sections.is_empty() { "—".to_string() } else { plan.changed_sections.join(", ") };
+            let auth_text = if plan.authorization_valid { "Valid" } else { "Invalid" };
+            println!("RESTORE PLAN: {} -> {}", plan.file_path, plan.target_version);
+            println!("Current version: {}, Target version: {}", plan.current_version, plan.target_version);
+            println!("Target exists: {}", plan.target_exists);
+            println!("Hash changed: {}", plan.hash_changed);
+            println!("Changed sections: {}", sections_text);
+            println!("Authorization: {}", auth_text);
+            if let Some(msg) = plan.authorization_message {
+                println!("Authorization message: {}", msg);
+            }
+        }
         Command::Restore {
             version_id,
             approve,
             provider,
             destination,
+            actor,
         } => {
             let adapter = match provider {
                 Some(provider) => Some(provider_from_env(&provider, destination.as_deref())?),
                 None => None,
             };
             let object = engine
-                .restore(&version_id, approve, adapter.as_deref())
+                .restore_as(&version_id, approve, adapter.as_deref(), &actor)
                 .await?;
             println!("{}", serde_json::to_string_pretty(&object)?);
         }
@@ -599,6 +664,18 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
                 serde_json::to_string_pretty(&FileSpace::from_files(&files))?
             );
         }
+        Command::Hermes(args) => {
+            let code = hermes::run_hermes_cmd(engine, &args).await?;
+            if code != 0 {
+                return Err(Reported { code }.into());
+            }
+        }
+        Command::Console(args) => {
+            let code = console::run_console_entry(engine, &args).await?;
+            if code != 0 {
+                return Err(Reported { code }.into());
+            }
+        }
         Command::Init
         | Command::ShellMenu { .. }
         | Command::ShellHostInternal { .. }
@@ -634,10 +711,7 @@ async fn shell_host_internal<H: Host>(host: &H, root: &Path, file: &Path) -> Res
             println!("Use: ladon --root <workspace> history <file> (GUI pane is planned)");
             Ok(())
         }
-        Ok(ShellResult::DocumentTask) => {
-            println!("Open LADON Document Task editor (GUI integration planned)");
-            Ok(())
-        }
+        Ok(ShellResult::DocumentTask) => host.open_document_task_console(root, &path),
         Ok(ShellResult::OpenExplorer) => host.open_in_explorer(&path),
         Err(err) => {
             eprintln!("{err:#}");
@@ -872,6 +946,7 @@ mod tests {
         shell_spawns: Mutex<usize>,
         shell: Option<fn() -> Result<ShellResult>>,
         explorer: Mutex<Vec<PathBuf>>,
+        doc_task_consoles: Mutex<Vec<(PathBuf, PathBuf)>>,
     }
 
     struct FakeWatch(VecDeque<notify::Result<notify::Event>>);
@@ -965,6 +1040,14 @@ mod tests {
                 Some(result) => result(),
                 None => bail!("shell host not scripted"),
             }
+        }
+
+        fn open_document_task_console(&self, root: &Path, path: &Path) -> Result<()> {
+            self.doc_task_consoles
+                .lock()
+                .unwrap()
+                .push((root.to_path_buf(), path.to_path_buf()));
+            Ok(())
         }
     }
 
@@ -1321,13 +1404,13 @@ mod tests {
         let file = dir.path().join("doc.md");
         fs::write(&file, "text\n").unwrap();
         let file_text = file.to_string_lossy().into_owned();
-        let cases: [(fn() -> Result<ShellResult>, usize); 4] = [
-            (|| Ok(ShellResult::ExecutedOrDismissed), 0),
-            (|| Ok(ShellResult::ViewHistory), 0),
-            (|| Ok(ShellResult::DocumentTask), 0),
-            (|| Ok(ShellResult::OpenExplorer), 1),
+        let cases: [(fn() -> Result<ShellResult>, usize, usize); 4] = [
+            (|| Ok(ShellResult::ExecutedOrDismissed), 0, 0),
+            (|| Ok(ShellResult::ViewHistory), 0, 0),
+            (|| Ok(ShellResult::DocumentTask), 0, 1),
+            (|| Ok(ShellResult::OpenExplorer), 1, 0),
         ];
-        for (result, explorer_calls) in cases {
+        for (result, explorer_calls, doc_console_calls) in cases {
             let host = FakeHost {
                 shell: Some(result),
                 ..Default::default()
@@ -1336,7 +1419,76 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(host.explorer.lock().unwrap().len(), explorer_calls);
+            assert_eq!(host.doc_task_consoles.lock().unwrap().len(), doc_console_calls);
         }
+    }
+
+    #[test]
+    fn tc995_document_task_argv_preserves_cmd_metacharacters() {
+        let exe = Path::new(r"C:\Program Files\LADON\ladon.exe");
+        let root = Path::new(r"D:\Work & ^%TEMP%\ws");
+        let file = Path::new(r"D:\Work & ^%TEMP%\ws\docs\合同 & ^%PATH% (1).md");
+        let cmd = build_document_task_console_command(exe, root, file);
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        let args: Vec<&std::ffi::OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            args,
+            vec![
+                std::ffi::OsStr::new("--root"),
+                root.as_os_str(),
+                std::ffi::OsStr::new("console"),
+                std::ffi::OsStr::new("--open"),
+                file.as_os_str(),
+            ]
+        );
+        // Verify the generated argv parses back cleanly through clap without mangling metacharacters.
+        let cli_args = std::iter::once("ladon".into())
+            .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+            .collect::<Vec<String>>();
+        let parsed = Cli::try_parse_from(cli_args).expect("clap parses discrete argv");
+        assert_eq!(parsed.root, root);
+        match parsed.cmd {
+            Command::Console(c) => assert_eq!(c.open.as_deref(), Some(file)),
+            _ => panic!("expected Command::Console"),
+        }
+    }
+
+    /// Environment variable naming the file into which `tc996_child_echo` writes its argv.
+    const TC996_ECHO_OUT: &str = "LADON_TC996_ECHO_OUT";
+
+    /// Child half of tc996: when started by tc996, writes the arguments after `--` as UTF-8,
+    /// joined with `|`, to the file named by `LADON_TC996_ECHO_OUT`. Does nothing otherwise.
+    #[test]
+    fn tc996_child_echo() {
+        let Some(out) = std::env::var_os(TC996_ECHO_OUT) else {
+            return;
+        };
+        let args: Vec<String> = std::env::args()
+            .skip_while(|arg| arg != "--")
+            .skip(1)
+            .collect();
+        fs::write(out, args.join("|")).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tc996_windows_child_process_echoes_metacharacter_args_and_console_open() {
+        // The child is this test binary itself, so neither an external interpreter nor the
+        // console code page takes part: argv crosses CreateProcessW and comes back as UTF-8.
+        let special = r"docs\合同 & ^%TEMP% (1).md";
+        let dir = tempfile::tempdir().unwrap();
+        let out_file = dir.path().join("argv.txt");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["entry::tests::tc996_child_echo", "--exact", "--test-threads=1", "--"])
+            .args(["--root", r"D:\ws & ^%PATH%", "console", "--open", special])
+            .env(TC996_ECHO_OUT, &out_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn the test binary directly via CreateProcessW");
+        assert!(status.success());
+        let line = fs::read_to_string(&out_file).expect("child wrote its argv");
+        assert_eq!(line, format!(r"--root|D:\ws & ^%PATH%|console|--open|{special}"));
     }
 
     #[tokio::test]

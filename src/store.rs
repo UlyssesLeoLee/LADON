@@ -3,6 +3,7 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use chrono::Utc;
 use rand::Rng;
+use serde::{Deserialize, Serialize};
 use std::{fmt, path::{Path, PathBuf}, time::Duration};
 use turso::{params, Builder};
 use uuid::Uuid;
@@ -14,6 +15,32 @@ const CONNECT_ATTEMPTS: u32 = 6;
 const BACKOFF_BASE_MS: u64 = 25;
 const BACKOFF_CAP_MS: u64 = 400;
 const MAX_JITTER_PERMILLE: u64 = 500;
+
+/// Backup job states for the offline queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BackupJobState {
+    Pending,
+    Uploading,
+    Completed,
+    Failed,
+    /// The job failed `MAX_BACKUP_ATTEMPTS` times; it is never selected again.
+    Abandoned,
+}
+
+/// Failed upload attempts after which a backup job becomes `Abandoned`.
+pub const MAX_BACKUP_ATTEMPTS: i64 = 5;
+
+/// A backup job in the offline queue.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupJob {
+    pub id: String,
+    pub content_hash: String,
+    pub provider: String,
+    pub state: BackupJobState,
+    pub attempt: i64,
+    pub last_error: String,
+    pub updated_at: String,
+}
 
 #[derive(Debug, Clone)]
 pub struct Store { pub path: PathBuf }
@@ -252,6 +279,19 @@ impl Store {
         let mut r=conn.query("SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions WHERE id=?1",[version_id]).await?;
         if let Some(row)=r.next().await?{Ok(Some(parse_version(&row)?))}else{Ok(None)}
     }
+    /// Find a version by its content hash.
+    pub async fn version_by_hash(&self, content_hash: &str) -> Result<Option<VersionRecord>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions WHERE content_hash=?1 LIMIT 1",
+            [content_hash],
+        ).await?;
+        if let Some(row) = r.next().await? {
+            Ok(Some(parse_version(&row)?))
+        } else {
+            Ok(None)
+        }
+    }
     pub async fn versions(&self,file_id:&str)->Result<Vec<VersionRecord>>{
         let conn=self.connect().await?;
         let mut r=conn.query("SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions WHERE file_id=?1 ORDER BY number DESC",[file_id]).await?;
@@ -290,9 +330,14 @@ impl Store {
         tx.commit().await?;
         Ok((file_id,vid,eid))
     }
+    /// Marks `file` deleted. The resource row is read again inside the transaction, and the
+    /// decision and the event's path and previous hash come from that row, not from `file`.
     pub async fn mark_deleted(&self,file:&FileRecord,actor:&str,reason:&str)->Result<()> {
-        if file.deleted{return Ok(());}
         let mut conn=self.connect().await?;let tx=conn.transaction().await?;
+        let mut rs=tx.query("SELECT id,relative_path,current_hash,version_no,sensitive,deleted FROM resources WHERE id=?1",[file.id.as_str()]).await?;
+        let current=match rs.next().await? {Some(row)=>parse_file(&row)?,None=>return Err(anyhow!("missing tracked file"))};drop(rs);
+        if current.deleted{return Ok(());}
+        let file=&current;
         let now=Utc::now().to_rfc3339();let eid=Uuid::new_v4().to_string();
         let mut rs=tx.query("SELECT id FROM versions WHERE file_id=?1 ORDER BY number DESC LIMIT 1",[file.id.as_str()]).await?;
         let vid=rs.next().await?.ok_or_else(||anyhow!("missing version"))?.get::<String>(0)?;drop(rs);
@@ -314,6 +359,116 @@ impl Store {
         let conn=self.connect().await?;
         let mut r=conn.query("SELECT content_hash,provider,provider_locator,encrypted,verified_at FROM archive_objects WHERE content_hash=?1 ORDER BY verified_at DESC",[hash]).await?;
         let mut out=Vec::new();while let Some(row)=r.next().await?{out.push(StorageObject{content_hash:row.get(0)?,provider:row.get(1)?,provider_locator:row.get(2)?,encrypted:row.get::<i64>(3)?!=0,verified_at:row.get(4)?});}Ok(out)
+    }
+    /// Enqueue a backup job for later upload (offline queue).
+    pub async fn enqueue_backup_job(&self, content_hash: &str, provider: &str) -> Result<String> {
+        let conn = self.connect().await?;
+        let id = Uuid::new_v4().to_string();
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "INSERT INTO backup_jobs(id, content_hash, provider, state, attempt, last_error, updated_at) VALUES(?1, ?2, ?3, 'Pending', 0, '', ?4)",
+            params![id.as_str(), content_hash, provider, now.as_str()],
+        ).await?;
+        Ok(id)
+    }
+    /// Get the next pending backup job for a provider.
+    pub async fn next_pending_backup_job(&self, provider: &str) -> Result<Option<BackupJob>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id, content_hash, provider, state, attempt, last_error, updated_at FROM backup_jobs WHERE provider=?1 AND state IN ('Pending','Failed') AND attempt<?2 ORDER BY updated_at ASC LIMIT 1",
+            params![provider, MAX_BACKUP_ATTEMPTS],
+        ).await?;
+        if let Some(row) = r.next().await? {
+            Ok(Some(Self::parse_backup_job(&row)?))
+        } else {
+            Ok(None)
+        }
+    }
+    /// Mark a backup job as uploading.
+    pub async fn mark_backup_job_uploading(&self, id: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state='Uploading', updated_at=?1 WHERE id=?2",
+            params![now.as_str(), id],
+        ).await?;
+        Ok(())
+    }
+    /// Mark a backup job as completed.
+    pub async fn mark_backup_job_completed(&self, id: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state='Completed', updated_at=?1 WHERE id=?2",
+            params![now.as_str(), id],
+        ).await?;
+        Ok(())
+    }
+    /// Mark a backup job as failed with an error message. The failure that reaches
+    /// `MAX_BACKUP_ATTEMPTS` makes the job `Abandoned` instead of `Failed`.
+    pub async fn mark_backup_job_failed(&self, id: &str, error: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state=CASE WHEN attempt+1>=?4 THEN 'Abandoned' ELSE 'Failed' END, attempt=attempt+1, last_error=?1, updated_at=?2 WHERE id=?3",
+            params![error, now.as_str(), id, MAX_BACKUP_ATTEMPTS],
+        ).await?;
+        Ok(())
+    }
+    /// Move a failed backup job back to `Pending`; its attempt count is kept.
+    pub async fn mark_backup_job_pending(&self, id: &str) -> Result<()> {
+        let conn = self.connect().await?;
+        let now = Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE backup_jobs SET state='Pending', updated_at=?1 WHERE id=?2 AND state='Failed'",
+            params![now.as_str(), id],
+        ).await?;
+        Ok(())
+    }
+    /// A backup job by id, in any state.
+    pub async fn backup_job(&self, id: &str) -> Result<Option<BackupJob>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id, content_hash, provider, state, attempt, last_error, updated_at FROM backup_jobs WHERE id=?1",
+            [id],
+        ).await?;
+        match r.next().await? {
+            Some(row) => Ok(Some(Self::parse_backup_job(&row)?)),
+            None => Ok(None),
+        }
+    }
+    /// Get all pending/failed backup jobs for a provider (for retry on restart).
+    pub async fn list_pending_backup_jobs(&self, provider: &str) -> Result<Vec<BackupJob>> {
+        let conn = self.connect().await?;
+        let mut r = conn.query(
+            "SELECT id, content_hash, provider, state, attempt, last_error, updated_at FROM backup_jobs WHERE provider=?1 AND state IN ('Pending','Failed') AND attempt<?2 ORDER BY updated_at ASC",
+            params![provider, MAX_BACKUP_ATTEMPTS],
+        ).await?;
+        let mut out = Vec::new();
+        while let Some(row) = r.next().await? {
+            out.push(Self::parse_backup_job(&row)?);
+        }
+        Ok(out)
+    }
+    fn parse_backup_job(row: &turso::Row) -> Result<BackupJob> {
+        let state_str: String = row.get(3)?;
+        let state = match state_str.as_str() {
+            "Pending" => BackupJobState::Pending,
+            "Uploading" => BackupJobState::Uploading,
+            "Completed" => BackupJobState::Completed,
+            "Failed" => BackupJobState::Failed,
+            "Abandoned" => BackupJobState::Abandoned,
+            _ => BackupJobState::Failed,
+        };
+        Ok(BackupJob {
+            id: row.get(0)?,
+            content_hash: row.get(1)?,
+            provider: row.get(2)?,
+            state,
+            attempt: row.get(4)?,
+            last_error: row.get(5)?,
+            updated_at: row.get(6)?,
+        })
     }
     pub async fn is_hash_sensitive(&self,hash:&str)->Result<bool>{
         let conn=self.connect().await?;
@@ -557,5 +712,54 @@ mod tests {
         let err = store.connect_via(&mixed).await.err().expect("non-lock error after busy must fail");
         assert_eq!(mixed.calls(), 2);
         assert!(err.to_string().contains("no such table"), "{err}");
+    }
+
+    fn pending(path: &str, hash: &str) -> PendingVersion {
+        PendingVersion{path:path.into(),hash:hash.into(),size:1,sections:vec![],actor:"human".into(),reason:"test".into(),sensitive:false}
+    }
+
+    #[tokio::test]
+    async fn ut_mark_deleted_reads_the_resource_row_inside_its_transaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_in(&tmp);
+        store.init().await.unwrap();
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        store.append_version(pending("doc.md", &first)).await.unwrap();
+        let stale = store.find_path("doc.md").await.unwrap().unwrap();
+        store.append_version(pending("doc.md", &second)).await.unwrap();
+
+        store.mark_deleted(&stale, "human", "gone").await.unwrap();
+        let events = store.events(&stale.id).await.unwrap();
+        let deleted = events.last().unwrap();
+        assert_eq!(deleted.kind, "deleted");
+        assert_eq!(deleted.previous_hash, second, "the hash comes from the row, not the stale record");
+
+        // The stale record still says "not deleted"; the row says deleted, so nothing is added.
+        store.mark_deleted(&stale, "human", "gone again").await.unwrap();
+        assert_eq!(store.events(&stale.id).await.unwrap().len(), events.len());
+        assert!(store.verify_chain(&stale.id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn ut_backup_job_is_abandoned_at_the_attempt_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = store_in(&tmp);
+        store.init().await.unwrap();
+        let id = store.enqueue_backup_job(&"c".repeat(64), "p").await.unwrap();
+        for _ in 1..MAX_BACKUP_ATTEMPTS {
+            store.mark_backup_job_failed(&id, "boom").await.unwrap();
+            assert!(matches!(store.backup_job(&id).await.unwrap().unwrap().state, BackupJobState::Failed));
+            store.mark_backup_job_pending(&id).await.unwrap();
+            assert!(matches!(store.backup_job(&id).await.unwrap().unwrap().state, BackupJobState::Pending));
+        }
+        store.mark_backup_job_failed(&id, "boom").await.unwrap();
+        let job = store.backup_job(&id).await.unwrap().unwrap();
+        assert!(matches!(job.state, BackupJobState::Abandoned));
+        assert_eq!(job.attempt, MAX_BACKUP_ATTEMPTS);
+        store.mark_backup_job_pending(&id).await.unwrap();
+        assert!(matches!(store.backup_job(&id).await.unwrap().unwrap().state, BackupJobState::Abandoned), "only a Failed job goes back to Pending");
+        assert!(store.next_pending_backup_job("p").await.unwrap().is_none());
+        assert!(store.list_pending_backup_jobs("p").await.unwrap().is_empty());
     }
 }

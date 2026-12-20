@@ -2,7 +2,7 @@
 
 Source: `src/entry.rs`
 
-Source-SHA256: `b35770920b262a5d258b2271ae68bc669051c81a34a175ac6c68efe8cab9aa60`
+Source-SHA256: `8aaf2c510069f394d75265ef9aace4bfe98b57d3e32108b0b5bdc45c006ff114`
 
 ## Test Strategy
 
@@ -81,3 +81,9 @@ Every command of `Command`, the clap help text and defaults, the watch loop, Goo
 | Case ID | Input / Setup | Expected Outcome | Test Location |
 | --- | --- | --- | --- |
 | TC-1051 | Twenty runs of `process_batch` over a batch that holds a new `cert<n>.pem` and the root `.LADONignore`, which was rewritten to hold `*.pem` after the engine opened. | Every `cert<n>.pem` is captured with `sensitive` true, whatever the order the paths come in. | src/entry.rs::tests::process_batch_handles_rule_events_before_other_paths |
+
+## WP18 Shell Console Launch Cases
+- `tc995_document_task_argv_preserves_cmd_metacharacters`
+- `tc996_windows_child_process_echoes_metacharacter_args_and_console_open`: spawns the test binary itself (`std::env::current_exe`) to run `tc996_child_echo`, which writes the arguments after `--` as UTF-8 to the file named by `LADON_TC996_ECHO_OUT`; the parent compares the file with the metacharacter argv. No external interpreter and no console code page take part.
+- `tc996_child_echo`: the child half of tc996; does nothing when `LADON_TC996_ECHO_OUT` is unset
+- `shell_host_results_are_mapped` (`DocumentTask` -> 1 console open)

@@ -1,0 +1,20 @@
+name: E2E Tests (disabled)
+
+# The Playwright suite that was under tests/e2e could not run: it used
+# Playwright named imports that do not exist, never assigned the MCP server
+# process it drove, called a ladon subcommand that does not exist, and ran a
+# browser matrix against a stdio-only MCP server. The workflow is kept
+# manual-only and does nothing until an end-to-end suite is rewritten, so CI does not
+# report a check that pretends to exercise the product.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  disabled:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "E2E tests are disabled pending a rewrite; nothing was run."

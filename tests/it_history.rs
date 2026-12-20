@@ -39,7 +39,7 @@ async fn it_03_archive_restore_with_verification(){
  let b=e.capture(&tmp.path().join("design.md"),"human","v2").await.unwrap();
  assert_ne!(a.version_id,b.version_id);
  assert_eq!(e.store.versions(&a.file_id).await.unwrap().len(),2);
- assert!(e.restore_plan(a.version_id.as_deref().unwrap()).await.unwrap().contains("RESTORE PLAN"));
+ assert!(e.restore_plan(a.version_id.as_deref().unwrap()).await.unwrap().target_version == 1);
  assert!(e.restore(a.version_id.as_deref().unwrap(),false,None).await.is_err());
  let restored=e.restore(a.version_id.as_deref().unwrap(),true,None).await.unwrap();
  assert_eq!(restored.file_id,a.file_id);

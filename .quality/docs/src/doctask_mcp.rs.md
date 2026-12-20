@@ -2,7 +2,7 @@
 
 Source: `src/doctask_mcp.rs`
 
-Source-SHA256: `6f780cce040c42406090f890c96f7c0f5dd8a873a0f9e6b94918cd7948bc93ab`
+Source-SHA256: `1ce486b54d3f1abbf54cf7c8a05bdc2ac12cc25ee9794059469d6b5a76c43e04`
 
 ## Responsibility
 
@@ -64,7 +64,7 @@ An absent optional property is not refused. Unknown properties are refused. A no
 
 `pub fn internal_failure() -> Value` returns the same shape with `code = E_INTERNAL`, the fixed message and hint of that code, and `"isError": true`. It is used for the panic guard and for any error that is neither a `DocError` nor a `StoreBusy`.
 
-Every string of every envelope passes `sanitize` first, which removes control characters other than line feed and tab. If the serialized text exceeds `RESULT_LIMIT_BYTES`, the list payloads were already cut by `fit_list` (below); a text that still exceeds the limit is replaced by `E_INTERNAL` with `isError`.
+Every string and object key of every envelope body passes `sanitize` inside `text_result`, before the body is serialized, so the control characters are still raw characters when they are looked for (after serialization they would already be `\u0007`-style escapes). `sanitize` removes every character for which the shared display sanitiser's predicate `doctask_model::is_display_hazard` holds: control characters (C0, DEL, C1) other than line feed and tab, the zero-width characters U+200B–U+200D and U+2060, U+FEFF, the directional marks U+200E, U+200F and U+061C, and the bidirectional embedding, override and isolate controls U+202A–U+202E and U+2066–U+2069. They are removed rather than replaced by markers, so a text never grows and the `fit_list` budgets stay valid. If the serialized text exceeds `RESULT_LIMIT_BYTES`, the list payloads were already cut by `fit_list` (below); a text that still exceeds the limit is replaced by `E_INTERNAL` with `isError`.
 
 `pub fn fit_list(items: Vec<Value>, budget: usize) -> (Vec<Value>, bool)` keeps the longest prefix whose serialized size stays within `budget` bytes and reports whether items were dropped. The list tools call it with `RESULT_LIMIT_BYTES` minus 1024 bytes of envelope overhead, and report the dropped state as `truncated`.
 
@@ -82,7 +82,7 @@ The call sequence of a listed tool follows design 57 section 10.4 for the parts 
 2. Open the engine when it is not open yet (`Engine::open` on the root; the engine is kept for later calls). A failed open is `E_STORE_BUSY` for a lock failure, `E_POLICY_DENIED` when the global rule file named by `--global-ignore` cannot be read, and `E_INTERNAL` otherwise. A failed open is not cached; the next call tries again.
 3. Run the handler with the agent caller `Caller::agent(launch_id)`. Every service operation performs the principal check, the file and task resolution, the transfer gate and the projection of design 57 section 13.1, so the handler does not repeat them.
 4. For read tools that return bytes or text derived from bytes, write the disclosure rows before the result is built (see Disclosure).
-5. Build the envelope, sanitize it, write one stderr line (`mcp-serve tool=<name> ms=<elapsed> code=<ok|E_…>`) and return.
+5. Build the envelope (sanitized as it is built), write one stderr line (`mcp-serve tool=<name> ms=<elapsed> code=<ok|E_…>`) and return.
 
 ### Handlers
 
@@ -122,7 +122,7 @@ Any other combination returns `E_TRANSITION_DENIED`, and its hint lists the move
 
 ### Disclosure
 
-For each read tool that returns bytes or text derived from bytes, the handler collects `(file_id, version_id, content_hash)` for every version it read, then inserts one row per pair into `doc_agent_disclosures` with `DocStore::insert_row`, columns `launch_id`, `file_id`, `version_id`, `content_hash`, `first_at` (UTC, RFC 3339). The handler skips a pair that this process has already written (the set `disclosed`), since the key includes the launch id and the process is the only writer of that launch. Rows are written before the envelope is built. A failed insert returns `E_STORE_BUSY` as a refusal, and no content is returned. Tools that return metadata only (`doc_file_find`, `doc_task_list`, `doc_schedule_get`, `doc_trace_get`) write no disclosure row. `doc_mentions_find` discloses the versions in which a match was found. `doc_task_get` discloses the base version only when `clause_text` is returned.
+For each read tool that returns bytes or text derived from bytes, the handler collects `(file_id, version_id, content_hash)` for every version it read, then inserts one row per pair into `doc_agent_disclosures` with `DocStore::insert_row`, columns `launch_id`, `file_id`, `version_id`, `content_hash`, `first_at` (UTC, RFC 3339). The write is idempotent per `(launch_id, file_id, version_id)`, the primary key: the handler skips a pair this process has already handled (the cache `disclosed`); on a cache miss it first queries the launch's rows (`DocStore::agent_disclosures`) and skips a pair that an earlier `mcp-serve` process of the same launch already stored; and when the insert fails it queries again and counts the pair as written if the row now exists (another process won the race). Only an insert that fails while the row is still absent is an error. Rows are written before the envelope is built. A failed insert returns `E_STORE_BUSY` as a refusal (or `E_INTERNAL` for a non-busy store error), and no content is returned. Tools that return metadata only (`doc_file_find`, `doc_task_list`, `doc_schedule_get`, `doc_trace_get`) write no disclosure row. `doc_mentions_find` discloses the versions in which a match was found. `doc_task_get` discloses the base version only when `clause_text` is returned.
 
 ### Panic guard
 

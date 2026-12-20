@@ -15,8 +15,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The only scope requested. It covers files that LADON creates.
+/// Scope that covers the files LADON creates in a regular Drive folder.
 pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+/// Scope that covers the hidden application data folder (`LADON_GOOGLE_MODE=appdata`).
+pub const APPDATA_SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata";
+/// Scopes requested at sign-in. Both are requested, so one sign-in serves either storage mode.
+pub const REQUESTED_SCOPES: &str = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.appdata";
 const AUTHORIZATION_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
 const TOKEN_FILE: &str = "google-token.bin";
@@ -68,6 +72,8 @@ pub struct Tokens {
     pub access_token: String,
     pub refresh_token: Option<String>,
     pub expires_in: u64,
+    /// Space-separated scopes that Google reports as granted. `None` when the reply does not say.
+    pub scope: Option<String>,
 }
 
 impl fmt::Debug for Tokens {
@@ -76,6 +82,7 @@ impl fmt::Debug for Tokens {
             .field("access_token", &Redacted)
             .field("refresh_token", &self.refresh_token.as_ref().map(|_| Redacted))
             .field("expires_in", &self.expires_in)
+            .field("scope", &self.scope)
             .finish()
     }
 }
@@ -87,6 +94,29 @@ struct TokenReply {
     refresh_token: Option<String>,
     #[serde(default)]
     expires_in: u64,
+    #[serde(default)]
+    scope: Option<String>,
+}
+
+/// True when `LADON_GOOGLE_MODE` selects the application data folder.
+pub fn appdata_mode_from_env() -> bool {
+    std::env::var("LADON_GOOGLE_MODE").ok().as_deref() == Some("appdata")
+}
+
+/// The scope a storage mode needs: `drive.appdata` for the application data folder, `drive.file` otherwise.
+pub fn required_scope(appdata: bool) -> &'static str {
+    if appdata { APPDATA_SCOPE } else { SCOPE }
+}
+
+/// Fails when Google reports the granted scopes and `required` is not among them. An unreported scope list is
+/// accepted, because the check cannot be made.
+pub fn check_granted_scope(granted: Option<&str>, required: &str) -> Result<()> {
+    match granted {
+        Some(list) if !list.split_whitespace().any(|scope| scope == required) => bail!(
+            "the Google sign-in does not grant the scope {required}; run `ladon google-login` again and allow access"
+        ),
+        _ => Ok(()),
+    }
 }
 
 /// 64 characters from the RFC 7636 unreserved set.
@@ -178,7 +208,7 @@ pub fn authorization_url(client: &OAuthClient, redirect_uri: &str, challenge: &s
         ("client_id", client.client_id.as_str()),
         ("redirect_uri", redirect_uri),
         ("response_type", "code"),
-        ("scope", SCOPE),
+        ("scope", REQUESTED_SCOPES),
         ("code_challenge", challenge),
         ("code_challenge_method", "S256"),
         ("state", state),
@@ -260,10 +290,10 @@ async fn exchange_at(endpoint: &str, client: &OAuthClient, redirect_uri: &str, c
         bail!("token exchange failed (HTTP {})", status.as_u16());
     }
     let reply: TokenReply = serde_json::from_str(&text).map_err(|_| anyhow!("token exchange failed (invalid response)"))?;
-    Ok(Tokens { access_token: reply.access_token, refresh_token: reply.refresh_token, expires_in: reply.expires_in })
+    Ok(Tokens { access_token: reply.access_token, refresh_token: reply.refresh_token, expires_in: reply.expires_in, scope: reply.scope })
 }
 
-async fn refresh_at(endpoint: &str, client: &OAuthClient, refresh_token: &str) -> Result<String> {
+async fn refresh_at(endpoint: &str, client: &OAuthClient, refresh_token: &str) -> Result<Tokens> {
     let mut params = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),
@@ -280,7 +310,7 @@ async fn refresh_at(endpoint: &str, client: &OAuthClient, refresh_token: &str) -
     if reply.access_token.is_empty() {
         bail!(REFRESH_FAILED);
     }
-    Ok(reply.access_token)
+    Ok(Tokens { access_token: reply.access_token, refresh_token: reply.refresh_token, expires_in: reply.expires_in, scope: reply.scope })
 }
 
 /// Exchanges an authorization code for tokens.
@@ -290,15 +320,27 @@ pub async fn exchange_code(client: &OAuthClient, redirect_uri: &str, code: &str,
 
 /// Returns a new access token for a stored refresh token.
 pub async fn refresh_access_token(client: &OAuthClient, refresh_token: &str) -> Result<String> {
+    Ok(refresh_tokens(client, refresh_token).await?.access_token)
+}
+
+/// Refreshes a stored sign-in and returns the access token with its lifetime and granted scopes.
+pub async fn refresh_tokens(client: &OAuthClient, refresh_token: &str) -> Result<Tokens> {
     refresh_at(TOKEN_ENDPOINT, client, refresh_token).await
 }
 
-/// Runs one sign-in. `open_url` receives the authorization URL. Returns the refresh token.
+/// Runs one sign-in. `open_url` receives the authorization URL. Returns the refresh token. The sign-in fails when
+/// Google does not grant the scope that the storage mode of `LADON_GOOGLE_MODE` needs.
 pub async fn login(client: &OAuthClient, open_url: impl FnOnce(&str), timeout: Duration) -> Result<String> {
-    login_at(TOKEN_ENDPOINT, client, open_url, timeout).await
+    login_at(TOKEN_ENDPOINT, client, open_url, timeout, required_scope(appdata_mode_from_env())).await
 }
 
-async fn login_at(token_endpoint: &str, client: &OAuthClient, open_url: impl FnOnce(&str), timeout: Duration) -> Result<String> {
+async fn login_at(
+    token_endpoint: &str,
+    client: &OAuthClient,
+    open_url: impl FnOnce(&str),
+    timeout: Duration,
+    required: &str,
+) -> Result<String> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).context("the local sign-in port could not be opened")?;
     let port = listener.local_addr()?.port();
     let redirect_uri = format!("http://127.0.0.1:{port}/");
@@ -312,13 +354,15 @@ async fn login_at(token_endpoint: &str, client: &OAuthClient, open_url: impl FnO
     });
     let url = authorization_url(client, &redirect_uri, &code_challenge(&verifier), &state);
     open_url(url.as_str());
-    let request_line = receiver
-        .recv_timeout(timeout)
+    // The wait blocks for up to `timeout`, so it runs on the blocking pool and leaves the runtime thread free.
+    let request_line = tokio::task::spawn_blocking(move || receiver.recv_timeout(timeout).ok().flatten())
+        .await
         .ok()
         .flatten()
         .ok_or_else(|| anyhow!("sign-in timed out"))?;
     let code = parse_callback(&request_line, &state)?;
     let tokens = exchange_at(token_endpoint, client, &redirect_uri, &code, &verifier).await?;
+    check_granted_scope(tokens.scope.as_deref(), required)?;
     tokens.refresh_token.ok_or_else(|| anyhow!(NO_REFRESH_TOKEN))
 }
 
@@ -613,7 +657,10 @@ mod tests {
     #[tokio::test]
     async fn ut_google_03_refresh_returns_access_token() {
         let endpoint = mock_endpoint(200, r#"{"access_token":"fresh-access","expires_in":3599}"#);
-        assert_eq!(refresh_at(&endpoint, &client(), "stored-refresh").await.unwrap(), "fresh-access");
+        let tokens = refresh_at(&endpoint, &client(), "stored-refresh").await.unwrap();
+        assert_eq!(tokens.access_token, "fresh-access");
+        assert_eq!(tokens.expires_in, 3599);
+        assert_eq!(tokens.scope, None);
     }
 
     #[tokio::test]
@@ -627,7 +674,7 @@ mod tests {
     #[tokio::test]
     async fn ut_google_05_login_returns_refresh_token() {
         let endpoint = mock_endpoint(200, r#"{"access_token":"a-value","refresh_token":"login-refresh-value","expires_in":3599}"#);
-        let refresh = login_at(&endpoint, &client(), |url| answer_like_browser(url, "code-1"), Duration::from_secs(5))
+        let refresh = login_at(&endpoint, &client(), |url| answer_like_browser(url, "code-1"), Duration::from_secs(5), SCOPE)
             .await
             .unwrap();
         assert_eq!(refresh, "login-refresh-value");
@@ -651,18 +698,54 @@ mod tests {
             assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
             answer_like_browser(url, "code-stray");
         };
-        let refresh = login_at(&endpoint, &client(), open, Duration::from_secs(5)).await.unwrap();
+        let refresh = login_at(&endpoint, &client(), open, Duration::from_secs(5), SCOPE).await.unwrap();
         assert_eq!(refresh, "stray-refresh-value");
     }
 
     #[tokio::test]
     async fn ut_google_06_login_without_refresh_token_is_refused() {
         let endpoint = mock_endpoint(200, r#"{"access_token":"a-value","expires_in":3599}"#);
-        let error = login_at(&endpoint, &client(), |url| answer_like_browser(url, "code-2"), Duration::from_secs(5))
+        let error = login_at(&endpoint, &client(), |url| answer_like_browser(url, "code-2"), Duration::from_secs(5), SCOPE)
             .await
             .err()
             .unwrap();
         assert_eq!(error.to_string(), NO_REFRESH_TOKEN);
+    }
+
+    #[tokio::test]
+    async fn ut_google_08_refresh_reports_granted_scope() {
+        let endpoint = mock_endpoint(200, r#"{"access_token":"fresh-access","expires_in":3599,"scope":"https://www.googleapis.com/auth/drive.file"}"#);
+        let tokens = refresh_at(&endpoint, &client(), "stored-refresh").await.unwrap();
+        assert_eq!(tokens.scope.as_deref(), Some(SCOPE));
+        assert!(check_granted_scope(tokens.scope.as_deref(), SCOPE).is_ok());
+        let error = check_granted_scope(tokens.scope.as_deref(), APPDATA_SCOPE).unwrap_err().to_string();
+        assert!(error.contains("drive.appdata") && error.contains("google-login"), "{error}");
+    }
+
+    #[test]
+    fn ut_google_09_scope_rules() {
+        assert_eq!(required_scope(false), SCOPE);
+        assert_eq!(required_scope(true), APPDATA_SCOPE);
+        assert!(REQUESTED_SCOPES.split(' ').any(|scope| scope == SCOPE));
+        assert!(REQUESTED_SCOPES.split(' ').any(|scope| scope == APPDATA_SCOPE));
+        assert!(check_granted_scope(None, APPDATA_SCOPE).is_ok());
+        assert!(check_granted_scope(Some(REQUESTED_SCOPES), APPDATA_SCOPE).is_ok());
+        assert!(check_granted_scope(Some(""), SCOPE).is_err());
+    }
+
+    #[tokio::test]
+    async fn ut_google_10_login_refuses_a_missing_required_scope() {
+        let endpoint = mock_endpoint(
+            200,
+            r#"{"access_token":"a-value","refresh_token":"r-value","expires_in":3599,"scope":"https://www.googleapis.com/auth/drive.file"}"#,
+        );
+        let error = login_at(&endpoint, &client(), |url| answer_like_browser(url, "code-3"), Duration::from_secs(5), APPDATA_SCOPE)
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("drive.appdata"), "{error}");
+        assert!(!error.contains("r-value") && !error.contains("a-value"));
     }
 
     #[test]

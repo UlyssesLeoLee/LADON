@@ -1,97 +1,73 @@
-# LADON Explorer V1.3 — IPA 全套工程、原生 Rust 内核与现代侘寂 UI
+# LADON Explorer
 
-**发布日期：2026-11-18 · 设计/源码基线候选 · 非已验收成品。**
+LADON 是一个本地优先、事件驱动的文件历史与文档治理内核，主要面向 Windows。它为工作区中的文件记录不可篡改的版本链，用 `.LADONignore` 控制哪些内容可以外传，并在此之上提供“文档即任务”的批注、任务、方案与审批流程。Agent 经 MCP（通常由 Hermes CLI 启动）只能读取门禁允许的内容，可以提交提案与方案；批准、应用等人工专属操作必须在真实控制台由人完成。
 
-本包在 **V1.2** 的所有文件、14 张现代侘寂 SVG、Windows 传统 Shell COM 桥接、Turso 历史引擎、.NEMA、.LADONignore、Agent Folder API、IP​​A 风格文档上**增量升级**，不是另起炉灶。
+- 版本：0.1.0（`Cargo.toml`），尚未发布；各版本说明见 `CHANGELOG.md`
+- 最低 Rust 版本（MSRV）：1.91
+- 许可证：AGPL-3.0
 
-## 最重要的四项架构改变
+## 代码结构
 
-1. **Google Drive 先行、无常驻后端的个人历史**：以本地 Turso + CAS + Drive 加密不可变对象为源。个人应用私有 `appDataFolder` 模式与团队普通 Drive 目录 / Shared Drive 模式明确分离。通过规则把内容、历史、事件段、加密索引、checkpoint、密文聊天归档到 Drive；不把 Drive 当数据库。
-2. **Vercel 最小控制面**：多租户不能依靠 Drive 自定义存储规则实现强隔离。`server/vercel` 在服务器验证 Google OIDC 和成员权限，存储成员、角色、设备、绑定及**短期**聊天密文投递队列；原文和长期历史不会交给 Vercel。完整的个人离线功能不依赖 Vercel。
-3. **真自适应 Modern Wabi-Sabi UI**：侧栏从 236px 折到 60px，文件区自动占满释放宽度；Hover 显示浮层、不重新排版；底部只保留一个含状态信息的聊天 Dock，历史向上展开；普通状态提示闲置淡出、危险常显。
-4. **涌现式治理**：多个独立事件信号经过要件锚点聚合，以低 Token、非强制方式给出证据充分的建议；从不未经批准直接修改文档、代码或测试。
+| 部分 | 位置 | 说明 |
+|---|---|---|
+| 内核 | `src/engine.rs`、`store.rs`、`crypto.rs`、`diff.rs`、`policy.rs`、`archive.rs`、`provider.rs`、`search.rs`、`tagging.rs`、`nema.rs` | 捕获与版本链（Turso + 内容寻址存储）、校验、Diff、`.LADONignore` 规则与外传门禁、归档（`local`、`nas`、`google_drive`）、检索、批量标签、.NEMA 图谱 |
+| 文档任务 | `src/doctask_*.rs`、`sql/004_document_tasks.sql` | 基线、锚点、批注、任务状态机、方案与应用、对账、报告与导出，事件哈希链 |
+| MCP 与 Hermes | `src/mcp.rs`、`doctask_mcp.rs`、`hermes.rs`、`console.rs` | stdio MCP 服务器 `ladon mcp-serve`（文档任务工具）、Hermes CLI 的受控启动与自检、交互控制台 |
+| Windows 外壳 | `src/shell.rs`、`winconsole.rs`、`native/shell_menu.cpp`、`build.rs` | 经典右键菜单宿主、控制台模式与 Ctrl+C 处理、kill-on-close 作业、PE 图标 |
+| 图形界面 | `ui-prototype/` | Slint 原型 `ladon-gui`，独立的 Cargo 工作区，特性 `kernel`、`gui` |
+| 打包 | `packaging/windows/` | `Build-Package.ps1`、安装与卸载脚本、WiX MSI（`msi/`） |
+| 文件发现（实验性） | `src/mcp_file_discovery/`、`mcp_file_discovery_mcp.rs` | 仅 `--features onnx` 构建；见 `docs/03_detailed_design/59_MCP文件发现详细设计.md` |
+| 其他 | `api/`、`protocol/`、`server/vercel/`、`sql/` | Agent API 目标合同、Drive 存储协议、Vercel 控制面样例、迁移 001～004 |
 
-## 文件导航
+## 构建与测试
 
-| 文件夹 | 内容 |
+```bash
+cargo build --release              # 生成 target/release/ladon(.exe)
+cargo test --all-targets --locked  # 根 crate 的单元与集成测试
+cargo clippy --all-targets --locked
+
+# 图形界面是独立工作区
+cd ui-prototype
+cargo build --release              # 生成 ladon-gui
+cargo test
+
+# 实验性文件发现（需要自备 ONNX Runtime 动态库与模型）
+cargo build --features onnx
+```
+
+CI 见 `.github/workflows/`：`rust-ci.yml`（fmt、test、clippy、Windows 冒烟）与 `coverage.yml`（`cargo-llvm-cov`）。`e2e-tests.yml` 目前停用。
+
+## 命令行
+
+所有命令都接受 `--root <工作区>`（默认当前目录）。
+
+- 历史：`init`、`scan`、`watch`、`capture`、`files`、`history`、`verify`、`diff`、`grep`
+- 规则与标签：`ignore-check`、`sensitive-add`、`tag-folder`、`tags`
+- 恢复与归档：`plan`、`restore --approve`、`archive --provider <local|nas|google_drive>`、`google-login`、`google-logout`
+- 文档任务：`doc <子命令>`（基线、批注、任务、方案、依赖、证据、校验、导出、迁移等）、`annotate`、`task`
+- 图谱：`parallel <graph_file>`（读取 .NEMA 依赖边，输出可并行的批次）
+- Agent 与控制台：`mcp-serve --launch <id>`、`hermes doctor|print-config|status`、`console`、`agent-capabilities`、`agent-list`
+- Windows：`shell-menu`、`file-space`
+
+人工专属的 `doc` 命令要求真实控制台，经管道调用时退出码为 5。
+
+## 文档
+
+| 位置 | 内容 |
 |---|---|
-| `docs/01_requirements` | REQ-001～100 与业务需求、验收条件；V1.3 增量要件在 `15_*.md` |
-| `docs/02_basic_design` | IPA 风格基本设计；新增 27～29 的 Drive/Vercel、UI、事件融合设计 |
-| `docs/03_detailed_design` | 原有详细设计 + 44～49 的存储规则、同步冲突、零知识边界、Dock、Provider、涌现式设计 |
-| `docs/04_tests` | 55 UT、30 IT、74 ST + UAT / 灾备 / 失效注入，统一 Excel 追踪工作簿 |
-| `docs/05_operations` | 部署、Google/Vercel 配置、数据迁移/恢复、运营 |
-| `src/` | 既有 Rust 核心 + `storage_rules.rs`、`cloud_journal.rs`、`ui_layout.rs`、`emergence.rs` |
-| `native/`, `build.rs` | V1.2 Windows Shell 经典扩展兼容宿主源码；真实 Windows 11 尚未测试 |
-| `sql/` | 001 历史核心、002 协作与成员、003 归档规则/同步/短期聊天队列 |
-| `server/vercel/` | Next.js 16 + Turso Serverless 及 Google OIDC 控制面样例，未部署 |
-| `api/`、`protocol/` | Agent API V1.3 目标 OpenAPI；Drive 规则与同步协议 |
-| `ui-modern-svg/` | V1.2 原 14 张 SVG/PNG，保留 |
-| `ui-v13-responsive/` | **6 张新版 SVG + PNG + 总览 + 可交互 HTML** |
-| `ui-reference-png/` | 上轮美术参考图 |
-| `scripts/` | 原 CI/验收脚本 + 新增 SVG 生成/静态 QA 脚本 |
+| `docs/00_guide` | 交付说明、实施状态与关键风险 |
+| `docs/01_requirements` | 需求（REQ）、非功能需求、用例与验收标准 |
+| `docs/02_basic_design` | 基本设计 |
+| `docs/03_detailed_design` | 详细设计；文档任务与 Hermes 见 57 号，文件发现见 59 号 |
+| `docs/04_tests` | UT／IT／ST 设计、执行记录、追踪工作簿 |
+| `docs/05_operations` | 安装、备份恢复、升级迁移、WBS |
+| `design/` | `requirements.json`、`nfrs.json`、`testcases.json` 与图谱 |
+| `.quality/` | 按源文件维护的设计文档、测试设计与计划 |
 
-## 核心运行模式
+## 已知限制
 
-```text
-个人（免常驻后端）
-  原生 GUI ↔ 本地 Turso + CAS ↔ .LADONignore
-                      │
-                      └─→ 客户端 AES-GCM → Google Drive appDataFolder / 用户普通目录
-
-团队（可信最小控制面）
-  原生 GUI ↔ 本地 Turso + CAS ──→ 团队普通 Drive/Shared Drive 加密历史
-       │                                    ↑
-       └─→ Vercel Functions ↔ 独立 Turso Cloud（身份、成员、短期密文投递）
-                │
-                └─→ 真实 Google OIDC 验证及成员服务端授权
-```
-
-Google Drive 物理存储并非真正的 POSIX 目录树。`protocol/drive-layout-v1.yaml` 的路径为**逻辑键**；最终需由 Provider 映射到 Drive 文件 ID。团队共享数据还必须同时有 Drive ACL 与 LADON 角色权限，并解决端到端密钥分发。
-
-## 快速查看新版原型
-
-- 在浏览器直接打开 `ui-v13-responsive/interactive-preview.html`，实际点击侧栏折叠、Hover、底部聊天、模拟右键、账号/云盘菜单。
-- 浏览 `ui-v13-responsive/00_V1.3_6场景总览.png`，打开对应可编辑 `.svg`。
-- 原来的 `ui-modern-svg/index.html` 仍可查看 V1.2 的 14 场景。
-
-> 预览页是**交互示意**，不是可以操作真实文件的 Slint 运行版本；Windows 右键原生菜单由 `native/shell_menu.cpp` 负责，网页中仅模拟 LADON 新命令。
-
-## 本地内核测试（需要 Rust 1.85+）
-
-```bash
-cargo build --release
-cargo test --all-targets
-# 新模块专项
-cargo test ut_rules
-cargo test ut_journal
-cargo test ut_ui
-cargo test ut_emergence
-```
-
-CLI 主要功能见上一版 README/使用指南：`ladon --root <workspace> init`、`capture`、`history`、`verify`、`archive`、`restore`、`tag-folder`、`sensitive-add`、`shell-menu`。`LADON_GOOGLE_MODE=appdata` 在开发环境下使用 `drive.appdata` token 选择私有父文件夹，不能与 `LADON_GOOGLE_FOLDER_ID` 同时使用。
-
-## Vercel 控制面（非生产部署）
-
-```bash
-cd server/vercel
-cp .env.example .env.local
-npm install
-npm run typecheck
-npm run build
-```
-
-OAuth Client ID、远程 Turso token 与真实身份验证需要部署者完成配置。默认示例只有 Google ID Token 的后端验证、成员过滤查询与临时密文聊天；它**不包含**生产级注册、自助租户管理、团队密钥分发、即时聊天推送、完整恶意行为限流及密钥吊销，不能直接开启真实多租户业务。
-
-## 敏感信息
-
-`.LADONignore` 禁止原件、Diff、快照、事件、标签与云端 AI 数据流外传。云存储并不是安全策略执行者；必须由本地 Resource Runtime + 服务端授权共同执行。新增敏感文件后需要额外清查已经上云的历史副本，单纯增加规则不能收回旧数据。
-
-## 当前完成和未完成的事实
-
-**已提供源码（尚未运行 Rust 构建）**：按作用域生成非明文对象逻辑键、敏感拒绝、加密事件段发布与读回校验、设备事件序号/同基线冲突初判、侧栏/聊天布局与状态渐隐的纯 Rust 规则、简单多信号建议器、Google Drive appDataFolder 对象上传开关、Vercel/Turso 认证权限示例。SQL、JSON/YAML、SVG、ZIP 可在当前环境静态校验。
-
-**待实施及实机验收**：真正的 Slint 自适应界面；完整 Drive OAuth PKCE/索引/同步/自动续传/配额；NAS/S3 正式适配；客户端安全凭据存储；多用户密钥交换与设备撤销；完整分布式合并；真实 Serverless 部署/用户登录；MCP / 全量 Agent HTTP 服务；Windows 11 新式右键/第三方扩展/多选菜单支持。当前环境无 Rust 工具链，`cargo build/test` 未执行；无 Google/Vercel 正式凭证，不能标记为生产完成。
-
-## 正式验收原则
-
-若本地未确认版本能在云端被读回、解密且 Hash 一致，则**不得驱逐本地历史副本**。当网络、配额或敏感策略出现故障，系统应保留 WAL 并在 Dock 显示不可淡出的警告。全套要件、设计、实现与测试状态可通过 `docs/04_tests/要求追踪_测试管理.xlsx` 追查。
+- 恢复授权未完成：`restore` 只要求 `--approve`，`RestorePlan::check_authorization` 尚无权限与过期检查，REQ-011 状态为 Partial。
+- 离线备份队列 `src/queue.rs` 已实现但未接入任何命令。
+- 文件发现为实验性功能，默认构建与 CI 不包含；远程嵌入尚无敏感性检查，MCP 工具也未接入 `mcp-serve`。安全规则（工作区边界、`.LADONignore`、A2A 默认仅回环与令牌）见 59 号设计文档。
+- `server/vercel/` 是未部署的样例，没有接入内核。
+- 手工系统测试（ST）与用户验收测试（UAT）尚未执行；根 crate 行覆盖率 85.02%，低于 90% 的发布门禁。

@@ -164,7 +164,8 @@ export component NavList inherits Rectangle {
         glyph: root.glyphs[index];
         compact: !root.expanded;
         active: root.active == index;
-        disabled: index == 6 && !root.history-ok;
+        // 版本历史 is the entry at index 7; it is greyed out until a file with history is open.
+        disabled: index == 7 && !root.history-ok;
     }
 
     touch := TouchArea {

@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, Metadata};
-use std::io;
+use std::io::{self, Read};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{FixedOffset, Local};
 use ladon_explorer::engine::Engine;
+use ladon_explorer::{policy, shell, tagging};
 
 use crate::model;
 use ladon_explorer::provider::{provider_from_env, FilesystemProvider, StorageProvider};
@@ -69,6 +70,14 @@ pub const MSG_ARCHIVE_FAILED: &str = "无法归档该版本，请稍后重试。
 pub const MSG_RESTORE_DIVERGED: &str = "当前文件在工作区之外被修改，已停止恢复。请先记录当前版本后再恢复。";
 pub const MSG_RESTORE_COLD: &str = "该版本的内容不在本地，请先选择归档位置。";
 pub const MSG_RESTORE_FAILED: &str = "无法恢复该版本。";
+pub const MSG_COPY_FAILED: &str = "无法复制该文件或文件夹，请检查该位置的写入权限。";
+pub const MSG_REVEAL_FAILED: &str = "无法在资源管理器中显示该位置。";
+pub const MSG_OPEN_WITH_FAILED: &str = "无法打开“打开方式”对话框。";
+pub const MSG_COMPRESS_FAILED: &str = "无法压缩该文件或文件夹，请稍后重试。";
+pub const MSG_SENSITIVE_FAILED: &str = "无法写入 .LADONignore 规则文件，请检查其写入权限。";
+pub const MSG_RULES_FAILED: &str = "无法读取 .LADONignore 规则文件。";
+pub const MSG_TAGS_FAILED: &str = "无法读取该文件，无法给出标签。";
+pub const MSG_WINDOWS_ONLY: &str = "该操作只在 Windows 上可用。";
 
 /// Name of the rule file in the workspace root.
 const RULE_FILE: &str = model::RULE_FILE_NAME;
@@ -124,6 +133,24 @@ pub enum Command {
     ArchiveVersion { version_id: String, target: ArchiveTarget },
     /// Restores one version over its file. `target` is the archive to read cold content from.
     RestoreVersion { version_id: String, target: Option<ArchiveTarget> },
+    /// Gets the restore plan for preview (diff, authorization check).
+    GetRestorePlan { version_id: String },
+    /// Copies a file or folder into the same folder under a new name.
+    CopyPath { relative_path: String },
+    /// Selects a file or folder in Windows Explorer.
+    RevealPath { relative_path: String },
+    /// Shows the Windows "Open with" dialog for a file.
+    OpenWith { relative_path: String },
+    /// Compresses a file or folder into a ZIP archive in the same folder.
+    CompressPath { relative_path: String },
+    /// Adds a file or folder to the root `.LADONignore`, so that it is never sent outside the workspace.
+    MarkSensitive { relative_path: String },
+    /// Reads the root `.LADONignore` rule file.
+    LoadRules,
+    /// Tells whether the transfer rules exclude a workspace path.
+    CheckRule { relative_path: String },
+    /// Suggests tags for a file from its name and its text. Nothing leaves the machine.
+    SuggestTags { relative_path: String },
 }
 
 /// Why a text diff is not shown.
@@ -178,8 +205,38 @@ pub enum Reply {
     Archived { version_id: String, provider: String, locator: String },
     /// Reply to `RestoreVersion`, with the version number now current.
     Restored { relative_path: String, version_no: i64 },
+    /// Reply to `GetRestorePlan` with preview and authorization info.
+    RestorePlan {
+        file_path: String,
+        target_version: i64,
+        target_version_id: String,
+        current_version: i64,
+        target_exists: bool,
+        hash_changed: bool,
+        diff_preview: Option<(String, String)>,
+        changed_sections: Vec<String>,
+        requires_approval: bool,
+        authorization_valid: bool,
+        authorization_message: Option<String>,
+    },
     /// Reply to `LoadSettings` and `SetNasFolder`.
     Settings { nas_folder: Option<String>, google_token_set: bool },
+    /// Reply to `CopyPath`, with the relative path of the copy.
+    Copied { relative_path: String },
+    /// Reply to `RevealPath`.
+    Revealed { relative_path: String },
+    /// Reply to `OpenWith`: the dialog was started.
+    OpenedWith { relative_path: String },
+    /// Reply to `CompressPath`, with the relative path of the ZIP archive.
+    Compressed { relative_path: String },
+    /// Reply to `MarkSensitive`: the rule was added to the root rule file.
+    Marked { relative_path: String },
+    /// Reply to `LoadRules`: the text of the root rule file, or `None` when the file does not exist.
+    Rules { text: Option<String> },
+    /// Reply to `CheckRule`: `excluded` is true when the rules keep the path from transfers.
+    RuleChecked { relative_path: String, excluded: bool },
+    /// Reply to `SuggestTags`: the tags found, in the order of the rules.
+    Tags { relative_path: String, tags: Vec<String> },
     Failed { kind: FailKind, message: String, detail: Option<String> },
 }
 
@@ -253,6 +310,15 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         Command::SetNasFolder { path } => set_nas_folder(&path),
         Command::ArchiveVersion { version_id, target } => archive_version(state, &version_id, &target).await,
         Command::RestoreVersion { version_id, target } => restore_version(state, &version_id, target.as_ref()).await,
+        Command::GetRestorePlan { version_id } => get_restore_plan(state, &version_id).await,
+        Command::CopyPath { relative_path } => copy_path(state, &relative_path),
+        Command::RevealPath { relative_path } => reveal_path(state, &relative_path),
+        Command::OpenWith { relative_path } => open_with(state, &relative_path),
+        Command::CompressPath { relative_path } => compress_path(state, &relative_path),
+        Command::MarkSensitive { relative_path } => mark_sensitive(state, &relative_path),
+        Command::LoadRules => load_rules(state),
+        Command::CheckRule { relative_path } => check_rule(state, &relative_path).await,
+        Command::SuggestTags { relative_path } => suggest_tags(state, &relative_path),
     }
 }
 
@@ -1044,6 +1110,363 @@ async fn archive_version(state: &mut State, version_id: &str, target: &ArchiveTa
             }
         }
     }
+}
+
+/// Gets the restore plan for preview (diff, authorization check).
+async fn get_restore_plan(state: &State, version_id: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    match engine.restore_plan(version_id).await {
+        Ok(plan) => Reply::RestorePlan {
+            file_path: plan.file_path,
+            target_version: plan.target_version,
+            target_version_id: plan.target_version_id,
+            current_version: plan.current_version,
+            target_exists: plan.target_exists,
+            hash_changed: plan.hash_changed,
+            diff_preview: plan.diff_preview,
+            changed_sections: plan.changed_sections,
+            requires_approval: plan.requires_approval,
+            authorization_valid: plan.authorization_valid,
+            authorization_message: plan.authorization_message,
+        },
+        Err(err) => {
+            let text = format!("{err:#}");
+            if text.contains("unknown version") {
+                failed(FailKind::NotFound, MSG_NOT_FOUND)
+            } else {
+                failed(FailKind::Kernel, MSG_RESTORE_FAILED)
+            }
+        }
+    }
+}
+
+/// Name for a copy or an archive in `dir`: `stem marker ext`, then `stem marker 2 ext`, `stem marker 3 ext`,
+/// and so on up to 999. `None` when every candidate is taken.
+fn free_name(dir: &Path, stem: &str, marker: &str, ext: &str) -> Option<String> {
+    for number in 1..=999u32 {
+        let name = if number == 1 {
+            format!("{stem}{marker}{ext}")
+        } else {
+            format!("{stem}{marker} {number}{ext}")
+        };
+        let free = matches!(
+            fs::symlink_metadata(dir.join(&name)),
+            Err(ref err) if err.kind() == io::ErrorKind::NotFound
+        );
+        if free {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Splits a file name at its last dot: `report.txt` gives `report` and `.txt`. A name without a dot, or
+/// with the dot first, is all stem.
+fn split_extension(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
+        _ => (name, ""),
+    }
+}
+
+/// Copies a file or a folder into the same folder under a new name: `name 副本.ext`, or `name 副本 2.ext`
+/// when that name is taken. Links and reparse points are not copied. The copy is not recorded, so it
+/// starts as an untracked entry.
+fn copy_path(state: &State, relative: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let path = match existing_entry(engine, &relative) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    let is_dir = match fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(meta) if meta.is_file() => false,
+        Ok(_) => return invalid_path(),
+        Err(_) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+    };
+    let (parent, name) = split_parent(&relative);
+    let Some(dir) = path.parent() else {
+        return invalid_path();
+    };
+    let (stem, ext) = if is_dir { (name, "") } else { split_extension(name) };
+    let Some(copy_name) = free_name(dir, stem, " 副本", ext) else {
+        return failed(FailKind::Refused, MSG_NAME_EXISTS);
+    };
+    let target = dir.join(&copy_name);
+    let copied = if is_dir {
+        copy_tree(&path, &target)
+    } else {
+        fs::copy(&path, &target).map(|_| ())
+    };
+    match copied {
+        Ok(()) => Reply::Copied { relative_path: join_relative(parent, &copy_name) },
+        Err(_) => {
+            // The name was free before the copy started, so only the partial copy is removed.
+            let _ = if is_dir { fs::remove_dir_all(&target) } else { fs::remove_file(&target) };
+            failed(FailKind::Kernel, MSG_COPY_FAILED)
+        }
+    }
+}
+
+/// Copies a folder tree. Links, reparse points, `.ladon` and `.git` are skipped and never followed.
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        if text.eq_ignore_ascii_case(".ladon") || text.eq_ignore_ascii_case(".git") {
+            continue;
+        }
+        let source = entry.path();
+        let meta = fs::symlink_metadata(&source)?;
+        if is_link_or_reparse(&meta) {
+            continue;
+        }
+        let destination = to.join(&name);
+        if meta.is_dir() {
+            copy_tree(&source, &destination)?;
+        } else if meta.is_file() {
+            fs::copy(&source, &destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// Selects a file or a folder in Windows Explorer. The window does not wait for Explorer.
+fn reveal_path(state: &State, relative: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let path = match existing_entry(engine, &relative) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    match shell::open_in_explorer(&path) {
+        Ok(()) => Reply::Revealed { relative_path: relative },
+        Err(_) => failed(FailKind::Kernel, MSG_REVEAL_FAILED),
+    }
+}
+
+/// Shows the Windows "Open with" dialog for a file. The dialog is not waited for.
+fn open_with(state: &State, relative: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let path = match existing_entry(engine, &relative) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return invalid_path(),
+        Err(_) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+    }
+    if !cfg!(windows) {
+        return failed(FailKind::Refused, MSG_WINDOWS_ONLY);
+    }
+    let shown = display_path(&path);
+    match std::process::Command::new("rundll32.exe")
+        .arg("shell32.dll,OpenAs_RunDLL")
+        .arg(&shown)
+        .spawn()
+    {
+        Ok(child) => {
+            drop(child);
+            Reply::OpenedWith { relative_path: relative }
+        }
+        Err(_) => failed(FailKind::Kernel, MSG_OPEN_WITH_FAILED),
+    }
+}
+
+/// Compresses a file or a folder into `name.zip` in the same folder, or `name 2.zip` when that name is
+/// taken. Windows PowerShell runs `Compress-Archive`. The two paths reach it as environment variables, so
+/// no path text is parsed as a command.
+fn compress_path(state: &State, relative: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let path = match existing_entry(engine, &relative) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    let is_dir = match fs::metadata(&path) {
+        Ok(meta) if meta.is_dir() => true,
+        Ok(meta) if meta.is_file() => false,
+        Ok(_) => return invalid_path(),
+        Err(_) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+    };
+    if !cfg!(windows) {
+        return failed(FailKind::Refused, MSG_WINDOWS_ONLY);
+    }
+    let (parent, name) = split_parent(&relative);
+    let Some(dir) = path.parent() else {
+        return invalid_path();
+    };
+    let stem = if is_dir { name } else { split_extension(name).0 };
+    let Some(archive_name) = free_name(dir, stem, "", ".zip") else {
+        return failed(FailKind::Refused, MSG_NAME_EXISTS);
+    };
+    let archive = dir.join(&archive_name);
+    let mut command = std::process::Command::new("powershell.exe");
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Compress-Archive -LiteralPath $env:LADON_ARCHIVE_SOURCE -DestinationPath $env:LADON_ARCHIVE_TARGET",
+        ])
+        .env("LADON_ARCHIVE_SOURCE", &path)
+        .env("LADON_ARCHIVE_TARGET", &archive)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: no PowerShell console opens over the window.
+        command.creation_flags(0x0800_0000);
+    }
+    let done = matches!(command.status(), Ok(status) if status.success()) && archive.is_file();
+    if done {
+        Reply::Compressed { relative_path: join_relative(parent, &archive_name) }
+    } else {
+        let _ = fs::remove_file(&archive);
+        failed(FailKind::Kernel, MSG_COMPRESS_FAILED)
+    }
+}
+
+/// Adds a file or a folder to the root `.LADONignore`, then reloads the rules so that the next transfer
+/// already sees the rule. Data that was sent before is not taken back.
+fn mark_sensitive(state: &mut State, relative: &str) -> Reply {
+    let State { engine, rule_mtime } = state;
+    let Some(engine) = engine.as_ref() else {
+        return failed(FailKind::NoWorkspace, MSG_NO_WORKSPACE);
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let path = match existing_entry(engine, &relative) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    if policy::add_sensitive(&engine.root, &path).is_err() {
+        return failed(FailKind::Kernel, MSG_SENSITIVE_FAILED);
+    }
+    if engine.reload_policy().is_err() {
+        *rule_mtime = None;
+        return failed(FailKind::Refused, MSG_RULE_PARSE_FAILED);
+    }
+    *rule_mtime = rule_file_mtime(&engine.root);
+    Reply::Marked { relative_path: relative }
+}
+
+/// Largest root rule file that the window reads.
+const RULES_MAX_BYTES: u64 = 256 * 1024;
+
+/// Reads the root rule file for the rules page. A missing file gives `None`, which the page reports.
+fn load_rules(state: &State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let path = engine.root.join(RULE_FILE);
+    match fs::metadata(&path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Reply::Rules { text: None },
+        Ok(meta) if meta.is_file() && meta.len() <= RULES_MAX_BYTES => match fs::read_to_string(&path) {
+            Ok(text) => Reply::Rules { text: Some(text) },
+            Err(_) => failed(FailKind::Kernel, MSG_RULES_FAILED),
+        },
+        _ => failed(FailKind::Kernel, MSG_RULES_FAILED),
+    }
+}
+
+/// Tells whether the transfer rules keep a workspace path from transfers, with the same decision that
+/// the transfer gate takes. A rule file that cannot be loaded is reported as an error.
+async fn check_rule(state: &State, relative: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    if relative.is_empty() {
+        return invalid_path();
+    }
+    if engine.refresh_policy_if_stale().is_err() {
+        return failed(FailKind::Refused, MSG_RULE_PARSE_FAILED);
+    }
+    match engine.remote_path_allowed(Path::new(&relative)).await {
+        Ok(allowed) => Reply::RuleChecked { relative_path: relative, excluded: !allowed },
+        Err(_) => failed(FailKind::Kernel, MSG_RULES_FAILED),
+    }
+}
+
+/// Largest part of a file that the tag suggestion reads, in bytes.
+const TAG_SAMPLE_BYTES: u64 = 64 * 1024;
+
+/// Suggests tags for a file from its name and the start of its text, with the local rules of the kernel.
+/// Nothing is sent anywhere.
+fn suggest_tags(state: &State, relative: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let path = match existing_entry(engine, &relative) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return invalid_path(),
+        Err(_) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+    }
+    let Some(text) = read_sample(&path) else {
+        return failed(FailKind::Kernel, MSG_TAGS_FAILED);
+    };
+    let tags = tagging::heuristic_tags(&relative, &text);
+    Reply::Tags { relative_path: relative, tags }
+}
+
+/// Reads at most `TAG_SAMPLE_BYTES` bytes of a file as text. Bytes that are not UTF-8 are replaced, so a
+/// binary file gives a text that holds only the characters that were valid.
+fn read_sample(path: &Path) -> Option<String> {
+    let file = fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAG_SAMPLE_BYTES).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Restores a version over its file. The window sends this only after the user confirmed it.

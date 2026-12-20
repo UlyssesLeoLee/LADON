@@ -170,7 +170,7 @@ async fn it_062_handshake_list_ping_and_eof() {
         .as_array()
         .cloned()
         .unwrap_or_default();
-    assert_eq!(tools.len(), 13);
+    assert_eq!(tools.len(), 14);
     assert!(tools.iter().all(|tool| tool.get("outputSchema").is_none()));
     assert_eq!(stub.request("ping", json!({}))["result"], json!({}));
     assert_eq!(
@@ -319,4 +319,75 @@ async fn it_074_global_rule_file_applies_inside_the_mcp_process() {
     let failed = envelope(&broken.call("doc_file_find", json!({})));
     assert_eq!(failed["code"], "E_POLICY_DENIED");
     let _ = broken.close();
+}
+
+/// Display hazards stored in the database (a bell, a right-to-left override, a zero-width space)
+/// reach the client removed: the envelope is sanitised before it is serialised, so the bell is
+/// not left behind as a `\u0007` escape.
+#[tokio::test]
+async fn it_mcp_output_strips_display_hazards_from_stored_text() {
+    let (tmp, _engine) = baselined_workspace().await;
+    register_session(tmp.path()).await;
+    let mut stub = Stub::spawn(tmp.path(), LAUNCH, None);
+    initialized(&mut stub).await;
+    let file_ref = file_ref_of(&mut stub);
+    let created = envelope(&stub.call(
+        "doc_task_create",
+        json!({"file_ref": file_ref, "section": "1", "title": "Hazard review"}),
+    ));
+    assert_eq!(created["ok"], true, "{created}");
+    let handle = created["data"]["handle"].as_str().expect("handle").to_string();
+    let _ = stub.close();
+
+    {
+        let conn = connect(tmp.path()).await;
+        conn.execute(
+            "UPDATE doc_tasks SET title = 'Ti\u{7}tle\u{202E}abc\u{200B}d' WHERE title = 'Hazard review'",
+            (),
+        )
+        .await
+        .expect("seed the hazardous title");
+    }
+
+    let mut stub = Stub::spawn(tmp.path(), LAUNCH, None);
+    initialized(&mut stub).await;
+    let result = stub.call("doc_task_get", json!({"task": handle}));
+    let text = result["content"][0]["text"].as_str().expect("result text");
+    for hazard in ['\u{7}', '\u{202E}', '\u{200B}'] {
+        assert!(!text.contains(hazard), "{hazard:?} reached the client: {text}");
+    }
+    for escape in ["\\u0007", "\\u202e", "\\u202E", "\\u200b", "\\u200B"] {
+        assert!(!text.contains(escape), "{escape} reached the client: {text}");
+    }
+    let body = envelope(&result);
+    assert_eq!(body["ok"], true, "{body}");
+    assert_eq!(body["data"]["task"]["title"], "Titleabcd", "{body}");
+    let _ = stub.close();
+}
+
+/// A second `mcp-serve` process of the same launch reads the same version again: the
+/// disclosure row already exists, and the read still succeeds with exactly one row stored.
+#[tokio::test]
+async fn it_mcp_disclosure_is_idempotent_across_processes_of_one_launch() {
+    let (tmp, _engine) = baselined_workspace().await;
+    register_session(tmp.path()).await;
+    for _ in 0..2 {
+        let mut stub = Stub::spawn(tmp.path(), LAUNCH, None);
+        initialized(&mut stub).await;
+        let file_ref = file_ref_of(&mut stub);
+        let read = envelope(&stub.call(
+            "doc_clause_read",
+            json!({"file_ref": file_ref, "section": "1"}),
+        ));
+        assert_eq!(read["ok"], true, "{read}");
+        let (status, stderr) = stub.close();
+        assert!(status.is_some_and(|status| status.success()), "{stderr}");
+    }
+    let conn = connect(tmp.path()).await;
+    let rows = count(
+        &conn,
+        &format!("SELECT COUNT(*) FROM doc_agent_disclosures WHERE launch_id = '{LAUNCH}'"),
+    )
+    .await;
+    assert_eq!(rows, 1);
 }

@@ -50,6 +50,8 @@ Verification runs in a project outside the repository (channel B of the work bre
 | Schedule layers, conflict groups and cycle rejection (UT-146) | TC-839 | Layered tasks, shared targets, done edge, cycles, blocked dependents | Batches, conflicts and blocked list as listed; cycle gives `E_DEP_CYCLE` |
 | Module does not depend on store or engine | TC-830 | Source text; temporary crate without those modules | No forbidden import; the temporary crate builds |
 
+- `task_edit_hash` changes with owner and with visibility and does not depend on the order of the prerequisites (`ut_task_edit_hash_covers_owner_and_visibility_and_sorts_prerequisites`).
+
 ## Boundary & Failure Cases
 
 - Handles: `0`, `-3`, the empty string, a leading and trailing space (trimmed and accepted), `t-12` (rejected by the uppercase prefix rule), eight-character hexadecimal prefixes with and without a letter, the UUID with uppercase digits.

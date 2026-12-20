@@ -2,7 +2,7 @@
 
 Source: `src/doctask_store.rs`
 
-Source-SHA256: `ab90da845b136341668a4181b43eaf679a490c7219951cc15fc2141c1f2feef6`
+Source-SHA256: `9163db4b1e7cde74e5bc9daca9de0a5b11cf5d10f369f5a269147526ec43ab74`
 
 ## Test Strategy
 
@@ -56,6 +56,8 @@ Verification runs in the CI job `release.yml` (`cargo test --locked --all-target
 - `create_task` with priority 0 and 4: `E_INVALID_ARG` from `validate_priority` before any statement runs (same test).
 - `create_task` with an anchor belonging to another file: `E_INVALID_ARG`; `add_annotation` with such an anchor: `E_INVALID_ARG`; with an unknown anchor: `E_NOT_FOUND`; with a file missing from `resources`: `E_NOT_FOUND` (same test). A second `ensure_anchor` for the same triple returns the existing id.
 - `backfill` on an empty library: all report fields zero, one counter row created (`it_050_backfill_on_empty_library_reports_zero_and_counts_runs`).
+- `backfill_if_needed` runs the backfill once and is then a no-op: no event, counter unchanged; a status changed or a task created by the earlier binary makes it run once more (`it_050_backfill_if_needed_is_a_no_op_once_imported`, `it_050_backfill_if_needed_runs_once_on_an_empty_library`).
+- `commit_step_checked` re-checks its preconditions inside the transaction: a step prepared from a stale read fails with the guard's code (`E_GUARD_FAILED` for an `applying` plan or a confirmed lineage, `E_DEP_CYCLE`, `E_STALE_SUBJECT` for an anchor or task edit hash) and an approval of a replaced plan fails the `submitted` filter with `E_CONFLICT`; rows and chain are unchanged (`tests/it_doctask_concurrency.rs`, the `it_049_stale_*` tests).
 - `legacy_payload` with an empty payload for `task.state_changed`: hashed (the empty string is not a state).
 - Lock exhaustion: after six lock errors the write returns `StoreBusy`, whose text begins with `E_STORE_BUSY`. The write driver is exercised directly by the unit test `tc864_retry_policy_bounds`; the store's own UT-162 covers the open path.
 - `insert_row` with a value list that names a column that does not exist: the statement fails, the transaction rolls back, and the error is returned unchanged (`it_049_generic_writer_rejects_unknown_columns_and_writes_nothing`).

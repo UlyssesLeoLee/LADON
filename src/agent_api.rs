@@ -13,13 +13,16 @@ pub struct HistoryView {pub file_ref:String,pub versions:Vec<VersionRecord>,pub 
 #[derive(Debug, Serialize)]
 pub struct ApiCapability {pub name:&'static str,pub status:&'static str,pub requires_approval:bool}
 
+/// Capability manifest. `implemented`: reachable through the CLI agent commands; `cli-implemented`: a CLI command
+/// covers it; `library`: an `AgentApi` method exists but no CLI or MCP command exposes it; `not_exposed`: no
+/// agent-facing entry point exists; `design-only`: planned.
 pub fn capabilities()->Vec<ApiCapability>{
     [
         ("folders.list","implemented",false),
-        ("files.read","implemented",false),
-        ("files.grep","implemented",false),
-        ("files.ref.resolve","implemented",false),
-        ("files.history","implemented",false),
+        ("files.read","library",false),
+        ("files.grep","library",false),
+        ("files.ref.resolve","not_exposed",false),
+        ("files.history","library",false),
         ("files.diff","cli-implemented",false),
         ("files.tags.list","cli-implemented",false),
         ("files.tags.batch","cli-implemented",true),
@@ -130,6 +133,19 @@ impl<'a> AgentApi<'a>{
         assert!(names.iter().any(|x| x.name == "events.subscribe" && x.status == "design-only"));
         assert!(names.iter().any(|x| x.name == "folders.list" && x.status == "implemented" && !x.requires_approval));
         assert!(names.iter().any(|x| x.name == "files.tags.batch" && x.requires_approval));
+    }
+
+    #[test]
+    fn ut_agent_capability_manifest_is_honest_about_exposure() {
+        let status = |name: &str| capabilities().into_iter().find(|x| x.name == name).map(|x| x.status);
+        // Reachable only as `AgentApi` methods, not from the CLI or MCP.
+        assert_eq!(status("files.read"), Some("library"));
+        assert_eq!(status("files.grep"), Some("library"));
+        assert_eq!(status("files.history"), Some("library"));
+        assert_eq!(status("files.ref.resolve"), Some("not_exposed"));
+        // Exposed through `agent-list` and `ignore-check`.
+        assert_eq!(status("folders.list"), Some("implemented"));
+        assert_eq!(status("files.ignore.check"), Some("implemented"));
     }
 
     #[tokio::test]

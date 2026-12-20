@@ -24,6 +24,8 @@ Integration tests build a real `Engine` over a `tempfile::tempdir` and call `Age
 | TC-411 | Workspace opened with root rule `*.key`; the root `.LADONignore` is removed; `allow_remote_read` is called for `ok.md`; the file is written back and the call is repeated. | While the file is missing the call fails with an error naming `.LADONignore`; after it is restored the call returns `Ok(())`. | tests/it_agent_folder.rs::tc411_allow_remote_read_fails_while_root_rule_is_missing | Pass |
 | TC-1047 | Root rule `/keys/`; `keys/id.pem` and `ok.md` both contain the word `needle`, and both are untracked. `read_file_local` for each, `list_folder` of the root, and `grep_local("needle", 10)`. | `read_file_local("keys/id.pem")` fails with `denies external data transfer` and `ok.md` is read; the listing and the search results contain no `keys` entry and no `keys/id.pem` hit, and still contain `ok.md`. | tests/it_agent_folder.rs::tc1047_read_paths_apply_the_transfer_gate | Not Run |
 
+| - | `capabilities()` manifest | `files.read`, `files.grep`, `files.history` are `library`; `files.ref.resolve` is `not_exposed`; `folders.list` and `files.ignore.check` stay `implemented` | src/agent_api.rs::tests::ut_agent_capability_manifest_is_honest_about_exposure | Pass |
+
 ## Boundary & Failure Cases
 
 - Limits exactly 1 and 1000 are accepted, 0 and 1001 are rejected (TC-402).

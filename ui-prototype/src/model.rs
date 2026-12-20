@@ -790,6 +790,18 @@ pub fn listing_changed(old: &[BrowseRow], new: &[BrowseRow]) -> bool {
     old != new
 }
 
+/// Positions in `rows` of the rows whose name contains `query`, ignoring case and surrounding
+/// spaces, in their listing order. An empty query keeps every row. The browse list shows these rows
+/// in this order, so a shown position maps back to a listing position through the result.
+pub fn filter_rows(rows: &[BrowseRow], query: &str) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| needle.is_empty() || row.name.to_lowercase().contains(&needle))
+        .map(|(position, _)| position)
+        .collect()
+}
+
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
@@ -1548,5 +1560,41 @@ mod name_and_capacity_tests {
             let message = result.unwrap_err();
             assert!(message.contains(".LADONignore"), "message must name the rule file: {message}");
         }
+    }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    fn named(name: &str) -> BrowseRow {
+        BrowseRow {
+            name: name.to_string(),
+            relative_path: name.to_string(),
+            is_directory: false,
+            is_link: false,
+            size_text: String::new(),
+            modified_text: String::new(),
+            status_text: String::new(),
+            file_id: None,
+            tracked: false,
+            sensitive: false,
+            version_no: None,
+        }
+    }
+
+    #[test]
+    fn ut_ui_filter_01_empty_query_keeps_every_row_in_order() {
+        let rows = [named("a.txt"), named("B.md"), named("c")];
+        assert_eq!(filter_rows(&rows, ""), vec![0, 1, 2]);
+        assert_eq!(filter_rows(&rows, "   "), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn ut_ui_filter_02_matches_name_case_insensitively_and_keeps_listing_positions() {
+        let rows = [named("Report.TXT"), named("notes.md"), named("report-old.md")];
+        assert_eq!(filter_rows(&rows, "report"), vec![0, 2]);
+        assert_eq!(filter_rows(&rows, " NOTES "), vec![1]);
+        assert_eq!(filter_rows(&rows, "missing"), Vec::<usize>::new());
     }
 }
