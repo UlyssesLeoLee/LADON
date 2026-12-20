@@ -389,8 +389,10 @@ mod imp {
         false
     }
 
+    /// There is no Windows console to detect here, so standard handles count as real and the
+    /// console gate does not refuse every launch (TC-972).
     pub fn is_real_std_handle(_std_id: u32) -> bool {
-        false
+        true
     }
 
     pub fn console_kind(_h: *mut c_void) -> ConsoleKind {

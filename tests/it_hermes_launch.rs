@@ -16,9 +16,9 @@ use ladon_explorer::{
     entry::{Cli, Command},
     hermes::{
         build_print_config_text, check_cmd_arg_safety, check_resume_eligibility, launch_hermes,
-        resolve_launcher, run_doctor, session_status_rows, CapturedOutput, ConsentPrompt,
-        ConsolePresence, HermesSettings, HermesTrust, LaunchOptions, LauncherResolution,
-        ProcessRunner, ResumeDecision, SpawnSpec, FORBIDDEN_HERMES_ENVS,
+        run_doctor, session_status_rows, CapturedOutput, ConsentPrompt, ConsolePresence,
+        HermesSettings, HermesTrust, LaunchOptions, ProcessRunner, ResumeDecision, SpawnSpec,
+        FORBIDDEN_HERMES_ENVS,
     },
     policy,
     winconsole::ConsoleKind,
@@ -707,8 +707,11 @@ async fn tc981_doctor_print_config_and_status_reports() {
     assert!(rows[0].unended);
 
     // Real CLI binary dispatch for `ladon hermes print-config` and `ladon hermes status --json`.
+    // The settings folder is named explicitly: `LOCALAPPDATA` exists only on Windows, and the
+    // test must not read the settings of the user running it.
     let out_pc = StdCommand::new(ladon_bin())
         .args(["--root", engine.root.to_str().unwrap(), "hermes", "print-config"])
+        .env("LADON_SETTINGS_DIR", &settings_dir)
         .output()
         .expect("run ladon hermes print-config");
     assert!(out_pc.status.success(), "stderr={}", String::from_utf8_lossy(&out_pc.stderr));
@@ -723,6 +726,7 @@ async fn tc981_doctor_print_config_and_status_reports() {
             "status",
             "--json",
         ])
+        .env("LADON_SETTINGS_DIR", &settings_dir)
         .output()
         .expect("run ladon hermes status --json");
     assert!(out_st.status.success());
@@ -992,22 +996,28 @@ async fn tc984_path_pathext_and_pre_set_hermes_managed_dir_refusal() {
     fs::create_dir_all(&dir2).unwrap();
     let h1 = make_launcher_file(&dir1, "hermes.cmd");
 
-    let env1 = vec![
-        ("PATH".to_string(), format!("{};{}", dir1.display(), dir2.display())),
-        ("PATHEXT".to_string(), ".COM;.EXE;.CMD".to_string()),
-    ];
-    assert_eq!(
-        resolve_launcher(None, &HermesSettings::default(), &env1).unwrap(),
-        LauncherResolution::Unique(h1.clone())
-    );
+    // `;`-separated PATH entries with PATHEXT suffixes are the Windows lookup; other systems
+    // search for a bare `hermes` with their own separator, so this part runs on Windows only.
+    #[cfg(windows)]
+    {
+        use ladon_explorer::hermes::{resolve_launcher, LauncherResolution};
+        let env1 = vec![
+            ("PATH".to_string(), format!("{};{}", dir1.display(), dir2.display())),
+            ("PATHEXT".to_string(), ".COM;.EXE;.CMD".to_string()),
+        ];
+        assert_eq!(
+            resolve_launcher(None, &HermesSettings::default(), &env1).unwrap(),
+            LauncherResolution::Unique(h1.clone())
+        );
 
-    let h2 = make_launcher_file(&dir2, "hermes.exe");
-    match resolve_launcher(None, &HermesSettings::default(), &env1).unwrap() {
-        LauncherResolution::Ambiguous(list) => {
-            assert!(list.contains(&h1));
-            assert!(list.contains(&h2));
+        let h2 = make_launcher_file(&dir2, "hermes.exe");
+        match resolve_launcher(None, &HermesSettings::default(), &env1).unwrap() {
+            LauncherResolution::Ambiguous(list) => {
+                assert!(list.contains(&h1));
+                assert!(list.contains(&h2));
+            }
+            other => panic!("expected Ambiguous resolution, got {other:?}"),
         }
-        other => panic!("expected Ambiguous resolution, got {other:?}"),
     }
 
     // Pre-set `HERMES_MANAGED_DIR` fails cleanly before launch.

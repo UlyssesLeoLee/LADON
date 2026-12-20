@@ -2,11 +2,11 @@
 
 Source: `src/winconsole.rs`
 
-Source-SHA256: `c2c5b509733b891262b15902f6a2e65263b99c697a326aa78b706a0ccb83772f`
+Source-SHA256: `6f32632659dc8b8053859b95b6cacd33be386dc2342070ad42b3a032097464ff`
 
 ## Responsibility
 
-`winconsole` encapsulates Windows console FFI without any external Win32 crate dependency (zero new dependencies). On non-Windows targets all OS operations compile cleanly as no-op stubs returning benign booleans or `Ok(())`.
+`winconsole` encapsulates Windows console FFI without any external Win32 crate dependency (zero new dependencies). On non-Windows targets all OS operations compile cleanly as no-op stubs returning benign booleans or `Ok(())`; `is_real_stdin`, `is_real_stdout` and `is_real_stderr` return `true` there, so the Hermes console gate does not refuse every launch (TC-972).
 
 It provides:
 1. Console mode save/restore (`SavedConsoleMode`), virtual terminal enabling, and UTF-8 code-page configuration.

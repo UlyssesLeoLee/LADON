@@ -198,13 +198,17 @@ impl<'a> AgentApi<'a>{
         let api = AgentApi { engine: &engine };
         let root = tmp.path().join("root");
         std::fs::create_dir_all(&root).unwrap();
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
+        // The workspace root is `tmp` itself, so the target lives in a separate temporary folder.
+        let elsewhere = TempDir::new().unwrap();
+        let outside = elsewhere.path().join("outside");
+        std::fs::create_dir_all(outside.join("inner")).unwrap();
         #[cfg(unix)]
         {
+            // A symlink named directly is refused as a symlink (see the test above). A folder reached
+            // through a linked parent is not a symlink itself, so the escape check must refuse it.
             std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
-            let err = api.list_folder(Path::new("root/escape"), 10).await.unwrap_err();
-            assert!(err.to_string().contains("escapes"));
+            let err = api.list_folder(Path::new("root/escape/inner"), 10).await.unwrap_err();
+            assert!(err.to_string().contains("escapes"), "{err}");
         }
     }
 

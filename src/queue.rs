@@ -200,7 +200,7 @@ impl OfflineQueue {
     }
 
     /// Estimate the size of a job by checking CAS.
-    async fn estimate_job_size(&self, content_hash: &str) -> Result<u64> {
+    async fn estimate_job_size(&self, _content_hash: &str) -> Result<u64> {
         // Try to get size from CAS store (8 bytes to read just the hash)
         // In practice, we'd need access to the Engine's CAS store.
         // For now, return a default estimate.
@@ -373,7 +373,7 @@ impl OfflineQueue {
 
     /// Mark an item as completed (successfully uploaded/verified).
     /// For REQ-079: only releases local space after cloud validation.
-    pub async fn complete(&self, item: &QueueItem, cloud_locator: Option<String>) -> Result<()> {
+    pub async fn complete(&self, item: &QueueItem, _cloud_locator: Option<String>) -> Result<()> {
         // REQ-079: Cloud validation must complete before releasing local copy.
         // The caller must ensure cloud_validated is true before calling this.
         if item.operation == QueueOperation::Backup && !item.cloud_validated {
@@ -589,7 +589,7 @@ impl SpaceReclaimer {
     }
 
     /// Get storage tier for a content hash (for monitoring).
-    pub async fn storage_tier(&self, content_hash: &str) -> Result<StorageTier> {
+    pub async fn storage_tier(&self, _content_hash: &str) -> Result<StorageTier> {
         // This would need Engine access; simplified here
         Ok(StorageTier::Missing)
     }

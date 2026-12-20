@@ -434,10 +434,12 @@ stderr:
 $ ladon plan <UUID>
 status: 0
 stdout:
-RESTORE PLAN: <UUID> version 1 (<SHA256>) -> docs/req.md
+RESTORE PLAN: docs/req.md -> 1
+Current version: 1, Target version: 1
 Target exists: true
-Action: require --approve, create new version and preserve current history.
-Historical bytes: read from verified local CAS/cloud archive.
+Hash changed: false
+Changed sections: —
+Authorization: Valid
 stderr:
 (empty)
 $ ladon parallel graph.nema
@@ -478,22 +480,22 @@ stdout:
   },
   {
     "name": "files.read",
-    "status": "implemented",
+    "status": "library",
     "requires_approval": false
   },
   {
     "name": "files.grep",
-    "status": "implemented",
+    "status": "library",
     "requires_approval": false
   },
   {
     "name": "files.ref.resolve",
-    "status": "implemented",
+    "status": "not_exposed",
     "requires_approval": false
   },
   {
     "name": "files.history",
-    "status": "implemented",
+    "status": "library",
     "requires_approval": false
   },
   {
@@ -623,7 +625,12 @@ stdout:
       "version": 1,
       "content_hash": "<SHA256>"
     }
-  ]
+  ],
+  "state": "Created",
+  "owner_agent": null,
+  "snapshot_epoch": 0,
+  "expires_at": null,
+  "resource_budget": null
 }
 stderr:
 (empty)
@@ -688,7 +695,7 @@ status: 1
 stdout:
 (empty)
 stderr:
-Error: restore requires explicit --approve
+Error: unknown version
 $ ladon restore unknown-version --approve
 status: 1
 stdout:
@@ -700,7 +707,7 @@ status: 1
 stdout:
 (empty)
 stderr:
-Error: --destination required for local/nas storage
+Error: --destination required for local storage
 $ ladon archive unknown-version --provider unknown-provider
 status: 1
 stdout:
