@@ -399,9 +399,10 @@ impl LexicalIndex {
                 continue;
             }
 
-            // Standard BM25 IDF: log((N - df + 0.5) / (df + 0.5))
-            // Clamp to avoid negative IDF when df == N
-            let idf = ((total_docs as f32 - df + 0.5) / (df + 0.5)).ln().max(0.0);
+            // Lucene-style BM25 IDF, ln(1 + (N - df + 0.5) / (df + 0.5)), is always positive.
+            // The raw ln(...) goes negative when df > N/2; clamping it to 0 would still give
+            // a term found in most documents (or in the only one) no weight at all.
+            let idf = (1.0 + (total_docs as f32 - df + 0.5) / (df + 0.5)).ln();
             let numerator = tf * (self.config.k1 + 1.0);
             let denominator = tf + self.config.k1 * (1.0 - self.config.b + self.config.b * doc_len / avg_doc_len);
             score += idf * numerator / denominator;

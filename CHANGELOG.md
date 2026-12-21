@@ -1,14 +1,26 @@
 # LADON Explorer Change Log
 
-## Unreleased
+## 0.3.0 — 2026-12-20
 
-`Cargo.toml` 的版本号为 0.1.0，但本分支尚未发布：`v0.1.0` 标签指向一条分叉分支上的提交 `62de15c`，不包含本分支的工作。
+从 `main` 发布（`fix/compile-errors` 合入）。0.2.0 试用构建于 2026-12-19 从 `dev` 线发布，本版本包含其全部功能，另加以下图形界面接入与构建、测试修复。`v0.1.0` 标签指向一条分叉分支上的提交 `62de15c`，没有对应的发布。
+
+### 图形界面
+
+- `ladon-gui` 的每个控件都有实际行为：有内核支持的控件调用内核；尚无后端的控件明确提示“尚未接入”，不再静默无响应。新增 `ui-prototype/tests/it_ui_actions.rs`（11 个用例）。
+
+### 构建与测试修复
+
+- Windows 构建恢复：`build.rs` 编译 `native/shell_menu.cpp` 的失败已修复。
+- 非 Windows 平台的 `winconsole` 测试桩把标准句柄视为真实控制台（与 `TC-972` 一致），Hermes 控制台检查不再在 Linux 上拒绝所有启动。
+- 文件发现的 BM25 词法索引改用 Lucene 式 IDF `ln(1 + (N − df + 0.5) / (df + 0.5))`：出现在多数文档（或唯一文档）中的词不再权重为零。
+- 测试修正：`it_entry_legacy` 记录当前命令行输出；`it_console` 改用 `edit_task` 实际比较的 `task_edit_hash`；`agent_api` 越界测试真正触达越界检查；`it_hermes_launch` 的 PATH/PATHEXT 查找只在 Windows 上运行，子进程使用 `LADON_SETTINGS_DIR` 而不读取用户真实设置。
+- `cargo test --all-targets --locked` 在 Ubuntu 与 Windows CI 上全部通过（Windows 本机 36 个测试目标、513 个用例）；`clippy` 无错误。`fmt` 检查仍不通过（69 个文件未按 rustfmt 格式化），该检查不阻塞。
 
 ### 文件发现（实验性，默认构建不含）
 
 - 新增 `src/mcp_file_discovery/`（分块、嵌入、HNSW 向量索引 + BM25 词法索引、混合排序、重排序、文件监视、A2A 对等查询）与 MCP 工具定义 `src/mcp_file_discovery_mcp.rs`（7 个工具）。
 - 两个模块与命令 `ladon doc file-discovery` 只在 `--features onnx` 构建中存在；默认构建与 CI 不启用该特性。`mcp_file_discovery_mcp::serve` 尚未接入 `ladon mcp-serve`，也没有独立的服务二进制。设计见 `docs/03_detailed_design/59_MCP文件发现详细设计.md`。
-- `ladon-explorer` 与 `ladon-ui-prototype` 的版本号同步为 0.1.0；`reqwest` 增加 `blocking` 特性。
+- `ladon-explorer` 与 `ladon-ui-prototype` 的版本号同步为 0.3.0；`reqwest` 增加 `blocking` 特性。
 
 ### WP14–WP20（2026-12-03 完成）
 
