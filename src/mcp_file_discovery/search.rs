@@ -310,6 +310,11 @@ impl HasMetadata for LexicalChunk {
 }
 
 fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    // Different lengths mean different embedding models; `zip` would silently compare only the
+    // shared prefix, so such a pair has no meaningful similarity.
+    if a.len() != b.len() {
+        return 0.0;
+    }
     let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
     let norm_a: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
     let norm_b: f32 = b.iter().map(|x| x * x).sum::<f32>().sqrt();
@@ -406,5 +411,26 @@ mod tests {
         let a = vec![1.0, 0.0, 0.0];
         let b = vec![0.0, 1.0, 0.0];
         assert!((cosine_similarity(&a, &b) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cosine_is_symmetric_bounded_and_scale_invariant() {
+        let a = [0.3_f32, -1.2, 2.5, 0.0];
+        let b = [1.1_f32, 0.4, -0.7, 3.0];
+        let ab = cosine_similarity(&a, &b);
+        assert!((ab - cosine_similarity(&b, &a)).abs() < 1e-6);
+        assert!((-1.0 - 1e-6..=1.0 + 1e-6).contains(&ab), "{ab}");
+
+        let scaled: Vec<f32> = a.iter().map(|x| x * 7.5).collect();
+        assert!((ab - cosine_similarity(&scaled, &b)).abs() < 1e-5);
+        assert!((cosine_similarity(&a, &a) - 1.0).abs() < 1e-6);
+        assert_eq!(cosine_similarity(&a, &[0.0; 4]), 0.0);
+    }
+
+    #[test]
+    fn cosine_of_vectors_with_different_lengths_is_zero() {
+        // Vectors of different length come from different embedding models. `zip` would drop
+        // the tail of the longer one and report a similarity for dimensions that do not match.
+        assert_eq!(cosine_similarity(&[1.0, 0.0, 0.0], &[1.0, 0.0]), 0.0);
     }
 }

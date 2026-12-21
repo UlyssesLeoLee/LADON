@@ -643,4 +643,72 @@ mod tests {
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].0, "doc1:0");
     }
+
+    fn lexical_chunk(id: &str, tokens: &[&str]) -> LexicalChunk {
+        LexicalChunk {
+            id: id.to_string(),
+            file_id: id.to_string(),
+            chunk_index: 0,
+            tokens: tokens.iter().map(|t| t.to_string()).collect(),
+            content: tokens.join(" "),
+            file_path: format!("{id}.txt"),
+            start_line: 1,
+            end_line: 1,
+        }
+    }
+
+    #[test]
+    fn bm25_more_occurrences_of_a_term_rank_higher_at_equal_length() {
+        let dir = tempdir().unwrap();
+        let mut index = LexicalIndex::new(LexicalIndexConfig::default(), dir.path().to_path_buf()).unwrap();
+        index
+            .add(vec![
+                lexical_chunk("once", &["rust", "x", "y"]),
+                lexical_chunk("twice", &["rust", "rust", "x"]),
+            ])
+            .unwrap();
+
+        let results = index.search("rust", 10).unwrap();
+        let ids: Vec<&str> = results.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["twice", "once"]);
+        assert!(results[0].1 > results[1].1, "{results:?}");
+    }
+
+    #[test]
+    fn bm25_a_term_in_every_document_still_scores_positively() {
+        // With the raw `ln((N - df + 0.5) / (df + 0.5))` form, a term found in every document has
+        // a negative IDF and the scores drop out. The Lucene form keeps them positive.
+        let dir = tempdir().unwrap();
+        let mut index = LexicalIndex::new(LexicalIndexConfig::default(), dir.path().to_path_buf()).unwrap();
+        index
+            .add(vec![
+                lexical_chunk("a", &["shared", "alpha"]),
+                lexical_chunk("b", &["shared", "beta"]),
+                lexical_chunk("c", &["shared", "gamma"]),
+            ])
+            .unwrap();
+
+        let results = index.search("shared", 10).unwrap();
+        assert_eq!(results.len(), 3, "{results:?}");
+        assert!(results.iter().all(|(_, score)| score.is_finite() && *score > 0.0), "{results:?}");
+    }
+
+    #[test]
+    fn bm25_a_rarer_term_outweighs_a_common_one_for_the_same_document() {
+        let dir = tempdir().unwrap();
+        let mut index = LexicalIndex::new(LexicalIndexConfig::default(), dir.path().to_path_buf()).unwrap();
+        index
+            .add(vec![
+                lexical_chunk("doc", &["common", "rareword"]),
+                lexical_chunk("other1", &["common", "filler"]),
+                lexical_chunk("other2", &["common", "padding"]),
+            ])
+            .unwrap();
+
+        let rare = index.search("rareword", 10).unwrap();
+        let common = index.search("common", 10).unwrap();
+        let rare_score = rare.iter().find(|(id, _)| id == "doc").unwrap().1;
+        let common_score = common.iter().find(|(id, _)| id == "doc").unwrap().1;
+        assert!(rare_score > common_score, "rare {rare_score} common {common_score}");
+    }
 }
