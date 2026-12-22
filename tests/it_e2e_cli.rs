@@ -111,3 +111,22 @@ fn e2e_restore_shows_a_plan_then_writes_only_when_approved() {
         "# REQ-001\nDraft\n"
     );
 }
+
+#[test]
+fn e2e_hermes_launch_refuses_without_a_real_console() {
+    // `hermes launch` runs an interactive session in a console window. Started with piped
+    // standard handles it must stop at the console check: no session, and no consent question.
+    let dir = tempfile::tempdir().expect("temporary workspace");
+    let root = dir.path();
+    ok(root, &["init"]);
+
+    let output = ladon(root, &["hermes", "launch"]);
+    assert!(!output.status.success(), "launch must not run without a console");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(text.contains("真实") && text.contains("控制台"), "{text}");
+    assert!(!text.contains("同意"), "no consent question is asked: {text}");
+}

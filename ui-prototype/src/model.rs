@@ -1598,3 +1598,33 @@ mod filter_tests {
         assert_eq!(filter_rows(&rows, "missing"), Vec::<usize>::new());
     }
 }
+
+/// One file of a FileSpace snapshot, with the version it was taken at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSpaceRow {
+    pub path: String,
+    pub version: i64,
+    /// The first characters of the content hash, enough to tell two versions apart on screen.
+    pub hash_prefix: String,
+}
+
+/// One doc task as the task page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocTaskRow {
+    pub number: i64,
+    pub title: String,
+    pub status: String,
+    pub owner: String,
+    pub priority: i64,
+    /// The section of the document the task is anchored to.
+    pub section: String,
+}
+
+/// One doc annotation as the task page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocNoteRow {
+    pub number: i64,
+    pub author: String,
+    pub section: String,
+    pub text: String,
+}

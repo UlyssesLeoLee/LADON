@@ -2070,6 +2070,29 @@ pub enum HermesCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Starts an interactive Hermes session for this workspace. Run it in a real console window:
+    /// the disclosure consent is asked there, on that window's input.
+    Launch {
+        /// Continue the most recent session instead of starting a new one.
+        #[arg(long)]
+        resume: bool,
+    },
+}
+
+/// Reads the disclosure consent from the console the process runs in. Only `y` or `yes` consents.
+struct StdinConsent;
+
+impl ConsentPrompt for StdinConsent {
+    fn confirm(&mut self, message: &str) -> bool {
+        use std::io::{BufRead, Write};
+        print!("{message}");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(n) if n > 0 => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+            _ => false,
+        }
+    }
 }
 
 /// Dispatches `ladon hermes <subcommand>` and returns the exit code (`0` or `4`).
@@ -2118,6 +2141,24 @@ pub async fn run_hermes_cmd(engine: &Engine, args: &HermesArgs) -> Result<i32> {
                 build_print_config_text(engine, &opts, &settings, global_ignore.as_deref(), &env)?;
             print!("{text}");
             Ok(0)
+        }
+        HermesCmd::Launch { resume } => {
+            let opts = LaunchOptions {
+                resume: *resume,
+                ..LaunchOptions::default()
+            };
+            let mut consent = StdinConsent;
+            let outcome = launch_hermes(
+                engine,
+                &opts,
+                &presence,
+                &runner,
+                &mut consent,
+                &mut |msg| println!("{msg}"),
+            )
+            .await?;
+            println!("Hermes 已退出（代码 {}）。", outcome.exit_code);
+            Ok(if outcome.exit_code == 0 { 0 } else { 4 })
         }
         HermesCmd::Status { json } => {
             let rows = session_status_rows(engine).await?;

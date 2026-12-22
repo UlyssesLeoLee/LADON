@@ -215,3 +215,106 @@ async fn ui_act_11_compress_writes_a_zip_with_a_free_name() {
     }
     assert!(root.join("report 2.zip").is_file());
 }
+
+#[tokio::test]
+async fn ui_act_20_file_space_lists_tracked_files_with_their_versions() {
+    let ws = tempfile::tempdir().unwrap();
+    let root = canonical(ws.path());
+    let mut state = workspace_at(&root).await;
+    fs::write(root.join("b.txt"), "beta").unwrap();
+    fs::write(root.join("a.txt"), "alpha").unwrap();
+    for name in ["b.txt", "a.txt"] {
+        let reply = app::handle(&mut state, Command::Capture { relative_path: name.into() }).await;
+        assert!(matches!(reply, Reply::Captured { .. }), "{reply:?}");
+    }
+
+    match app::handle(&mut state, Command::LoadFileSpace).await {
+        Reply::FileSpace { id, rows } => {
+            assert!(!id.is_empty());
+            let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+            assert_eq!(paths, ["a.txt", "b.txt"], "sorted by path");
+            assert!(rows.iter().all(|row| row.version == 1));
+            assert!(rows.iter().all(|row| row.hash_prefix.len() == 12));
+        }
+        other => panic!("expected FileSpace, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ui_act_21_file_space_is_empty_before_anything_is_tracked() {
+    let ws = tempfile::tempdir().unwrap();
+    let root = canonical(ws.path());
+    let mut state = workspace_at(&root).await;
+    fs::write(root.join("untracked.txt"), "not captured").unwrap();
+
+    match app::handle(&mut state, Command::LoadFileSpace).await {
+        Reply::FileSpace { rows, .. } => assert!(rows.is_empty(), "{rows:?}"),
+        other => panic!("expected FileSpace, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn ui_act_22_doc_tasks_of_a_new_workspace_are_empty() {
+    let ws = tempfile::tempdir().unwrap();
+    let root = canonical(ws.path());
+    let mut state = workspace_at(&root).await;
+
+    // A new workspace has not run the doc migration: the page says so, and nothing is written.
+    match app::handle(&mut state, Command::LoadDocTasks).await {
+        Reply::DocTasks { enabled, tasks, notes } => {
+            assert!(!enabled);
+            assert!(tasks.is_empty(), "{tasks:?}");
+            assert!(notes.is_empty(), "{notes:?}");
+        }
+        other => panic!("expected DocTasks, got {other:?}"),
+    }
+    assert!(matches!(
+        app::handle(&mut state, Command::LoadDocTasks).await,
+        Reply::DocTasks { enabled: false, .. }
+    ));
+}
+
+#[tokio::test]
+async fn ui_act_23_change_plan_previews_the_return_to_the_previous_version() {
+    let ws = tempfile::tempdir().unwrap();
+    let root = canonical(ws.path());
+    let mut state = workspace_at(&root).await;
+    fs::write(root.join("req.md"), "# REQ\nDraft\n").unwrap();
+    assert!(matches!(
+        app::handle(&mut state, Command::Capture { relative_path: "req.md".into() }).await,
+        Reply::Captured { .. }
+    ));
+    fs::write(root.join("req.md"), "# REQ\nApproved\n").unwrap();
+    assert!(matches!(
+        app::handle(&mut state, Command::Capture { relative_path: "req.md".into() }).await,
+        Reply::Captured { .. }
+    ));
+
+    match app::handle(&mut state, Command::GetChangePlan { relative_path: "req.md".into() }).await {
+        Reply::RestorePlan { file_path, target_version, current_version, .. } => {
+            assert_eq!(file_path, "req.md");
+            assert_eq!(target_version, 1);
+            assert_eq!(current_version, 2);
+        }
+        other => panic!("expected RestorePlan, got {other:?}"),
+    }
+    // The preview writes nothing: the file keeps the latest content.
+    assert_eq!(fs::read_to_string(root.join("req.md")).unwrap(), "# REQ\nApproved\n");
+}
+
+#[tokio::test]
+async fn ui_act_24_change_plan_needs_two_versions() {
+    let ws = tempfile::tempdir().unwrap();
+    let root = canonical(ws.path());
+    let mut state = workspace_at(&root).await;
+    fs::write(root.join("once.md"), "only").unwrap();
+    assert!(matches!(
+        app::handle(&mut state, Command::Capture { relative_path: "once.md".into() }).await,
+        Reply::Captured { .. }
+    ));
+
+    assert_eq!(
+        failed_kind(app::handle(&mut state, Command::GetChangePlan { relative_path: "once.md".into() }).await),
+        FailKind::NotFound
+    );
+}

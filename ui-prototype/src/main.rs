@@ -12,8 +12,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem } from "ui/app.slint";
-    export { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem }
+    import { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem } from "ui/app.slint";
+    export { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem }
 }
 
 const BUSY_STATUS: &str = "正在处理，请稍候。";
@@ -322,6 +322,38 @@ fn wire_callbacks(window: &AppWindow) {
             });
         }
     });
+
+    window.on_load_file_space({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                send_command(ui, app::Command::LoadFileSpace);
+            });
+        }
+    });
+
+    window.on_load_doc_tasks({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                send_command(ui, app::Command::LoadDocTasks);
+            });
+        }
+    });
+
+    window.on_plan_change_selected({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| send_for_selection(ui, |relative_path| app::Command::GetChangePlan { relative_path }))
+    });
+
+    window.on_open_in_hermes({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                send_command(ui, app::Command::OpenInHermes);
+            });
+        }
+    });
 }
 
 /// Sends one command for the selected row. Nothing is sent when no row is selected.
@@ -502,6 +534,46 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
         app::Reply::Copied { relative_path } => {
             set_status(ui, &format!("已创建副本：{relative_path}"), false);
             refresh_folder(ui);
+        }
+        app::Reply::HermesOpened => {
+            set_status(ui, "已在新的控制台窗口中启动 Hermes。首次使用需要在那个窗口里确认披露同意。", false);
+        }
+        app::Reply::FileSpace { id, rows } => {
+            let short_id: String = id.chars().take(8).collect();
+            ui.set_file_space_id(format!("快照 {short_id}").into());
+            let items: Vec<FileSpaceItem> = rows
+                .into_iter()
+                .map(|row| FileSpaceItem {
+                    path: row.path.into(),
+                    version_text: format!("v{}", row.version).into(),
+                    hash_text: row.hash_prefix.into(),
+                })
+                .collect();
+            ui.set_file_space_rows(ModelRc::new(VecModel::from(items)));
+        }
+        app::Reply::DocTasks { enabled, tasks, notes } => {
+            ui.set_doc_enabled(enabled);
+            let task_items: Vec<DocTaskItem> = tasks
+                .into_iter()
+                .map(|task| DocTaskItem {
+                    number_text: format!("T-{}", task.number).into(),
+                    title: task.title.into(),
+                    status: task.status.into(),
+                    owner_text: task.owner.into(),
+                    section: task.section.into(),
+                })
+                .collect();
+            ui.set_doc_tasks(ModelRc::new(VecModel::from(task_items)));
+            let note_items: Vec<DocNoteItem> = notes
+                .into_iter()
+                .map(|note| DocNoteItem {
+                    number_text: format!("N-{}", note.number).into(),
+                    author: note.author.into(),
+                    section: note.section.into(),
+                    text: note.text.into(),
+                })
+                .collect();
+            ui.set_doc_notes(ModelRc::new(VecModel::from(note_items)));
         }
         app::Reply::Revealed { .. } => set_status(ui, "已在资源管理器中显示", false),
         app::Reply::OpenedWith { .. } => set_status(ui, "已打开“打开方式”对话框", false),

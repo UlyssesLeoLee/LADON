@@ -151,6 +151,15 @@ pub enum Command {
     CheckRule { relative_path: String },
     /// Suggests tags for a file from its name and its text. Nothing leaves the machine.
     SuggestTags { relative_path: String },
+    /// Builds a snapshot of the workspace files, as the FileSpace page shows it.
+    LoadFileSpace,
+    /// Reads the doc tasks and the doc annotations of the open workspace.
+    LoadDocTasks,
+    /// Previews the change made by the latest version of a file: the restore plan that would
+    /// return it to the version before. Nothing is written.
+    GetChangePlan { relative_path: String },
+    /// Starts an interactive Hermes session for the open workspace, in a new console window.
+    OpenInHermes,
 }
 
 /// Why a text diff is not shown.
@@ -237,6 +246,15 @@ pub enum Reply {
     RuleChecked { relative_path: String, excluded: bool },
     /// Reply to `SuggestTags`: the tags found, in the order of the rules.
     Tags { relative_path: String, tags: Vec<String> },
+    /// Reply to `LoadFileSpace`: the snapshot id and its files, sorted by path.
+    FileSpace { id: String, rows: Vec<model::FileSpaceRow> },
+    /// Reply to `LoadDocTasks`: the tasks and the annotations, each in its own number order.
+    /// `enabled` is false when the workspace has not had the doc tables migrated; the lists are
+    /// then empty, and nothing is written to enable them.
+    DocTasks { enabled: bool, tasks: Vec<model::DocTaskRow>, notes: Vec<model::DocNoteRow> },
+    /// Reply to `OpenInHermes`: the console window with the Hermes launch was started. The
+    /// session itself runs in that window, which asks for the disclosure consent.
+    HermesOpened,
     Failed { kind: FailKind, message: String, detail: Option<String> },
 }
 
@@ -319,6 +337,147 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         Command::LoadRules => load_rules(state),
         Command::CheckRule { relative_path } => check_rule(state, &relative_path).await,
         Command::SuggestTags { relative_path } => suggest_tags(state, &relative_path),
+        Command::LoadFileSpace => load_file_space(state).await,
+        Command::LoadDocTasks => load_doc_tasks(state).await,
+        Command::GetChangePlan { relative_path } => get_change_plan(state, &relative_path).await,
+        Command::OpenInHermes => open_in_hermes(state),
+    }
+}
+
+const MSG_FILE_SPACE_FAILED: &str = "无法读取工作区文件列表。";
+const MSG_DOC_TASKS_FAILED: &str = "无法读取文档任务。";
+const MSG_NO_CHANGE_TO_PLAN: &str = "该文件只有一个版本，没有可预览的变更。";
+const MSG_HERMES_NOT_FOUND: &str = "找不到 ladon.exe。它需要与 ladon-gui.exe 放在同一文件夹。";
+const MSG_HERMES_START_FAILED: &str = "无法启动 Hermes 控制台窗口。";
+
+/// The `ladon.exe` beside this window, which runs the Hermes launch.
+fn ladon_cli_path() -> Option<PathBuf> {
+    let candidate = std::env::current_exe().ok()?.parent()?.join("ladon.exe");
+    candidate.is_file().then_some(candidate)
+}
+
+/// Starts `ladon --root <workspace> hermes launch` in a new console window and does not wait for
+/// it. The Hermes session, and its consent question, run in that window.
+fn open_in_hermes(state: &State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let Some(cli) = ladon_cli_path() else {
+        return failed(FailKind::Kernel, MSG_HERMES_NOT_FOUND);
+    };
+    let mut command = std::process::Command::new(cli);
+    command.arg("--root").arg(display_path(&engine.root)).arg("hermes").arg("launch");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        command.creation_flags(CREATE_NEW_CONSOLE);
+    }
+    match command.spawn() {
+        Ok(child) => {
+            // The window runs on its own; dropping the handle does not stop it.
+            drop(child);
+            Reply::HermesOpened
+        }
+        Err(_) => failed(FailKind::Kernel, MSG_HERMES_START_FAILED),
+    }
+}
+
+/// The workspace files as a FileSpace snapshot. Each call takes a new snapshot id.
+async fn load_file_space(state: &State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let files = match engine.store.list_files().await {
+        Ok(files) => files,
+        Err(_) => return failed(FailKind::Kernel, MSG_FILE_SPACE_FAILED),
+    };
+    let space = ladon_explorer::workspace::FileSpace::from_files(&files);
+    let mut rows: Vec<model::FileSpaceRow> = space
+        .scope
+        .iter()
+        .map(|entry| model::FileSpaceRow {
+            path: entry.path.clone(),
+            version: entry.version,
+            hash_prefix: entry.content_hash.chars().take(12).collect(),
+        })
+        .collect();
+    rows.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    Reply::FileSpace { id: space.id, rows }
+}
+
+/// The doc tasks and annotations of the open workspace, in their numeric order.
+async fn load_doc_tasks(state: &State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let docs = ladon_explorer::doctask_store::DocStore::new(engine.store.clone());
+    match docs.schema_current().await {
+        Ok(true) => {}
+        Ok(false) => return Reply::DocTasks { enabled: false, tasks: Vec::new(), notes: Vec::new() },
+        Err(_) => return failed(FailKind::Kernel, MSG_DOC_TASKS_FAILED),
+    }
+    let mut tasks = match docs.tasks().await {
+        Ok(tasks) => tasks,
+        Err(_) => return failed(FailKind::Kernel, MSG_DOC_TASKS_FAILED),
+    };
+    let mut annotations = match docs.annotations().await {
+        Ok(annotations) => annotations,
+        Err(_) => return failed(FailKind::Kernel, MSG_DOC_TASKS_FAILED),
+    };
+    tasks.sort_by_key(|task| task.task_no);
+    annotations.sort_by_key(|note| note.annotation_no);
+    Reply::DocTasks {
+        enabled: true,
+        tasks: tasks
+            .into_iter()
+            .map(|task| model::DocTaskRow {
+                number: task.task_no,
+                title: task.title,
+                status: task.status,
+                owner: task.owner,
+                priority: task.priority,
+                section: task.anchor_section,
+            })
+            .collect(),
+        notes: annotations
+            .into_iter()
+            .map(|note| model::DocNoteRow {
+                number: note.annotation_no,
+                author: note.author,
+                section: note.section_key,
+                text: note.text,
+            })
+            .collect(),
+    }
+}
+
+/// The restore plan that would take a file from its latest version back to the one before it.
+async fn get_change_plan(state: &State, relative_path: &str) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let relative = match checked_relative(relative_path) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let file = match engine.store.find_path(&relative).await {
+        Ok(Some(file)) if !file.deleted => file,
+        Ok(_) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+        Err(_) => return failed(FailKind::Kernel, MSG_HISTORY_FAILED),
+    };
+    let mut versions = match engine.store.versions(&file.id).await {
+        Ok(versions) => versions,
+        Err(_) => return failed(FailKind::Kernel, MSG_HISTORY_FAILED),
+    };
+    versions.sort_by_key(|version| std::cmp::Reverse(version.number));
+    match versions.get(1) {
+        Some(previous) => get_restore_plan(state, &previous.id).await,
+        None => failed(FailKind::NotFound, MSG_NO_CHANGE_TO_PLAN),
     }
 }
 

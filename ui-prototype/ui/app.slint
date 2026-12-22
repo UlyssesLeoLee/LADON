@@ -45,6 +45,30 @@ export struct DriveItem {
     capacity-text: string,
 }
 
+// One file of the FileSpace snapshot.
+export struct FileSpaceItem {
+    path: string,
+    version-text: string,
+    hash-text: string,
+}
+
+// One doc task of the task page.
+export struct DocTaskItem {
+    number-text: string,
+    title: string,
+    status: string,
+    owner-text: string,
+    section: string,
+}
+
+// One doc annotation of the task page.
+export struct DocNoteItem {
+    number-text: string,
+    author: string,
+    section: string,
+    text: string,
+}
+
 // One visible row of the folder tree in the navigation pane.
 export struct TreeItem {
     path: string,
@@ -270,6 +294,11 @@ export component AppWindow inherits Window {
     in-out property <int> drive-selected: -1;
     in-out property <string> nas-folder: "";
     in-out property <bool> google-token-set: false;
+    in-out property <string> file-space-id: "";
+    in-out property <[FileSpaceItem]> file-space-rows: [];
+    in-out property <[DocTaskItem]> doc-tasks: [];
+    in-out property <[DocNoteItem]> doc-notes: [];
+    in-out property <bool> doc-enabled: true;
     // 0 closed, 1 new folder, 2 rename.
     in-out property <int> name-mode: 0;
     // 0 closed, 1 delete, 2 restore.
@@ -320,6 +349,10 @@ export component AppWindow inherits Window {
     callback suggest-tags(string);
     callback load-rules();
     callback check-rule(string);
+    callback load-file-space();
+    callback load-doc-tasks();
+    callback plan-change-selected();
+    callback open-in-hermes();
 
     // Actions on the selected row need a row, a worker that runs and no command in flight.
     property <bool> item-ready: root.selected >= 0 && !root.busy && !root.worker-stopped;
@@ -344,10 +377,14 @@ export component AppWindow inherits Window {
 
     // View state that only the window itself uses.
     property <int> section: 0;
+    // The doc task and FileSpace pages read the workspace whenever they are opened.
+    changed section => {
+        if (root.section == 1 && root.workspace-open) { root.load-doc-tasks(); }
+        if (root.section == 2 && root.workspace-open) { root.load-file-space(); }
+    }
     property <int> nav-index: 2;
     property <bool> sidebar-collapsed: false;
     property <bool> chat-open: false;
-    property <int> chat-tab: 0;
     property <bool> tenant-open: false;
     property <bool> tag-open: false;
     property <bool> api-open: false;
@@ -1218,79 +1255,48 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Document tasks: the document beside its task list and comments.
+                // Document tasks: the tasks and comments of the open workspace.
                 if root.page == 0 && root.section == 1 : HorizontalLayout {
                     horizontal-stretch: 1;
                     padding: 12px;
                     spacing: 12px;
 
-                    VerticalLayout {
-                        horizontal-stretch: 1;
-                        spacing: 10px;
-                        Rectangle {
-                            height: 46px;
-                            background: Palette.surface;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Palette.line;
+                    Rectangle {
+                        horizontal-stretch: 2;
+                        background: Palette.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Palette.line;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
                             HorizontalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
                                 spacing: 8px;
-                                Text { text: "要件定义.md"; font-size: 15px; font-weight: 600; color: Palette.text; vertical-alignment: center; }
-                                Text { text: "产品设计 · 文档即任务"; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                Text { text: "文档任务"; font-size: 14px; font-weight: 600; color: Palette.text; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
-                                Pill { label: "已同步"; tint: Palette.sensitive; fill: Palette.sensitive-bg; }
-                                Btn { small: true; label: "生成变更计划"; clicked => { root.notice("变更计划为示例内容，尚未接入真实数据。"); } }
+                                Btn { small: true; label: "生成变更计划"; clicked => { root.plan-change-selected(); } }
+                                Btn { small: true; label: "刷新"; clicked => { root.load-doc-tasks(); } }
                             }
-                        }
-                        Rectangle {
-                            vertical-stretch: 1;
-                            background: Palette.surface;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Palette.line;
-                            VerticalLayout {
-                                padding: 28px;
-                                spacing: 12px;
-                                Text { text: "要件定义书"; font-size: 22px; font-weight: 600; color: Palette.text; }
-                                Text { text: "REQ-023 自动同步流程"; font-size: 15px; font-weight: 600; color: Palette.accent; }
-                                Text {
-                                    text: "系统在检测到文件版本变化后生成同步计划，并在本地完成差异比对。所有内容仅在授权工作区内处理，不向外部服务发送敏感资料。";
-                                    font-size: 13px;
-                                    color: Palette.text;
-                                    wrap: word-wrap;
-                                }
-                                Rectangle {
-                                    background: Palette.chip;
-                                    border-radius: 8px;
-                                    border-width: 1px;
-                                    border-color: Palette.chip-line;
-                                    VerticalLayout {
-                                        padding: 12px;
-                                        spacing: 4px;
-                                        Text { text: "批注 · Kate"; font-size: 12px; font-weight: 600; color: Palette.state-text; }
-                                        Text { text: "此处需要与 ST-014 对齐，见测试关系图。"; font-size: 13px; color: Palette.text; wrap: word-wrap; }
-                                    }
-                                }
-                                Text { text: "第 2 节 · 版本与差异"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                                Text {
-                                    text: "每次保存都会形成一个版本。版本之间的差异按行展示，二进制文件不展开比较。";
-                                    font-size: 13px;
-                                    color: Palette.muted;
-                                    wrap: word-wrap;
-                                }
-                                Rectangle { vertical-stretch: 1; }
-                                HorizontalLayout {
-                                    spacing: 6px;
-                                    Pill { label: "基本设计"; }
-                                    Pill { label: "ST-014"; }
-                                    Pill { label: "architecture.nema"; }
-                                    Rectangle { horizontal-stretch: 1; }
-                                }
+                            Text {
+                                visible: !root.doc-enabled;
+                                text: "此工作区尚未启用文档任务。由所有者在命令行运行 ladon doc migrate 启用后，任务会在这里列出。";
+                                font-size: 12px;
+                                color: Palette.muted;
+                                wrap: word-wrap;
                             }
+                            Text {
+                                visible: root.doc-enabled && root.doc-tasks.length == 0;
+                                text: "工作区还没有文档任务。任务用命令行的 ladon doc 命令创建，创建后在这里列出。";
+                                font-size: 12px;
+                                color: Palette.muted;
+                                wrap: word-wrap;
+                            }
+                            for task in root.doc-tasks : TaskRow {
+                                label: task.number-text + " " + task.title;
+                                status: task.status;
+                                done: task.status == "closed" || task.status == "done";
+                            }
+                            Rectangle { vertical-stretch: 1; }
                         }
                     }
 
@@ -1305,42 +1311,22 @@ export component AppWindow inherits Window {
                             border-color: Palette.line;
                             VerticalLayout {
                                 padding: 14px;
-                                spacing: 6px;
-                                Text { text: "文档任务"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                                TaskRow { label: "更新 REQ-023 接口说明"; status: "待处理"; }
-                                TaskRow { label: "同步 ST-014 测试用例"; status: "进行中"; }
-                                TaskRow { label: "确认 architecture.nema 引用"; status: "已完成"; done: true; }
-                                Rectangle { vertical-stretch: 1; }
-                            }
-                        }
-                        Rectangle {
-                            vertical-stretch: 1;
-                            background: Palette.surface;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Palette.line;
-                            VerticalLayout {
-                                padding: 14px;
                                 spacing: 10px;
                                 Text { text: "批注"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                                Rectangle {
-                                    background: Palette.chip;
-                                    border-radius: 8px;
-                                    VerticalLayout {
-                                        padding: 10px;
-                                        spacing: 4px;
-                                        Text { text: "Kate · 15:20"; font-size: 11px; color: Palette.status; }
-                                        Text { text: "REQ-023 修改已同步，请检查第 3 节。"; font-size: 12px; color: Palette.text; wrap: word-wrap; }
-                                    }
+                                Text {
+                                    visible: root.doc-notes.length == 0;
+                                    text: "还没有批注。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
                                 }
-                                Rectangle {
+                                for note in root.doc-notes : Rectangle {
                                     background: Palette.chip;
                                     border-radius: 8px;
                                     VerticalLayout {
                                         padding: 10px;
                                         spacing: 4px;
-                                        Text { text: "Mike · 15:32"; font-size: 11px; color: Palette.status; }
-                                        Text { text: "已审阅，等待 ST-014 更新。"; font-size: 12px; color: Palette.text; wrap: word-wrap; }
+                                        Text { text: note.author + " · " + note.number-text + " · " + note.section; font-size: 11px; color: Palette.status; }
+                                        Text { text: note.text; font-size: 12px; color: Palette.text; wrap: word-wrap; }
                                     }
                                 }
                                 Rectangle { vertical-stretch: 1; }
@@ -1349,22 +1335,22 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // FileSpace: parallel agent lanes and the commit review queue.
+                // FileSpace: a snapshot of the workspace files, taken each time the page is opened or refreshed.
                 if root.page == 0 && root.section == 2 : VerticalLayout {
                     horizontal-stretch: 1;
                     padding: 16px;
                     spacing: 12px;
-                    Text { text: "FileSpace · 并行工作区"; font-size: 18px; font-weight: 600; color: Palette.text; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "FileSpace · 工作区快照"; font-size: 18px; font-weight: 600; color: Palette.text; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn { small: true; label: "刷新快照"; clicked => { root.load-file-space(); } }
+                    }
                     Text {
-                        text: "TaskSpace 模式 · Snapshot 隔离 · Commit Coordinator 统一合并";
+                        visible: root.file-space-id != "";
+                        text: root.file-space-id + " · 共 " + root.file-space-rows.length + " 个文件";
                         font-size: 12px;
                         color: Palette.muted;
-                    }
-                    HorizontalLayout {
-                        spacing: 12px;
-                        AgentCard { letter: "A"; name: "要件分析"; detail: "REQ-027 · 读取 3 个文件"; state-text: "运行中"; filled: 60; }
-                        AgentCard { letter: "B"; name: "测试设计更新"; detail: "ST-014 · 等待依赖"; state-text: "等待"; filled: 35; }
-                        AgentCard { letter: "C"; name: "AI 批量索引"; detail: "仅本地 · 已完成 80%"; state-text: "完成"; filled: 80; }
                     }
                     Rectangle {
                         vertical-stretch: 1;
@@ -1375,10 +1361,18 @@ export component AppWindow inherits Window {
                         VerticalLayout {
                             padding: 14px;
                             spacing: 6px;
-                            Text { text: "Agent 操作计划 · 提交审查"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                            ArchiveRow { file: "调用 REQ-023 更新说明"; version: "A-01"; status: "待审查"; }
-                            ArchiveRow { file: "更新 ST-014 测试用例"; version: "B-02"; status: "等待"; }
-                            ArchiveRow { file: "标记 STG-014 过期"; version: "C-03"; status: "已通过"; }
+                            Text {
+                                visible: root.file-space-rows.length == 0;
+                                text: "打开工作区后，这里列出其中的文件、版本与内容指纹。";
+                                font-size: 12px;
+                                color: Palette.muted;
+                            }
+                            for row in root.file-space-rows : HorizontalLayout {
+                                spacing: 12px;
+                                Text { text: row.path; font-size: 13px; color: Palette.text; horizontal-stretch: 1; overflow: elide; vertical-alignment: center; }
+                                Text { text: row.version-text; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                Text { text: row.hash-text; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                            }
                             Rectangle { vertical-stretch: 1; }
                         }
                     }
@@ -1764,8 +1758,7 @@ export component AppWindow inherits Window {
                             spacing: 8px;
                             HorizontalLayout {
                                 spacing: 6px;
-                                Btn { small: true; label: "AI 助手"; primary: root.chat-tab == 0; clicked => { root.chat-tab = 0; } }
-                                Btn { small: true; label: "团队通信"; primary: root.chat-tab == 1; clicked => { root.chat-tab = 1; } }
+                                Text { text: "AI 助手"; font-size: 13px; font-weight: 600; color: Palette.text; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
                                 Btn { small: true; label: "收起"; clicked => { root.chat-open = false; } }
                             }
@@ -1775,29 +1768,20 @@ export component AppWindow inherits Window {
                                 border-radius: 10px;
                                 border-width: 1px;
                                 border-color: Palette.dock-line;
-                                clip: true;
                                 VerticalLayout {
                                     padding: 12px;
                                     spacing: 10px;
-                                    if root.chat-tab == 0 : ChatLine {
-                                        who: "AI 助手";
-                                        at: "16:43";
-                                        body: "相关设计任务已经关联到 REQ-027，待审阅。";
+                                    Text {
+                                        text: "AI 助手通过本机的 Hermes 运行。点击“在 Hermes 中打开”，会在一个新的控制台窗口里为当前工作区启动 Hermes。首次使用时，需要在那个窗口里确认披露同意。对话在 Hermes 窗口中进行，本窗口不转发消息。";
+                                        font-size: 12px;
+                                        color: Palette.text;
+                                        wrap: word-wrap;
                                     }
-                                    if root.chat-tab == 0 : ChatLine {
-                                        who: "我";
-                                        at: "16:41";
-                                        body: "列出本周需要审阅的变更。";
-                                    }
-                                    if root.chat-tab == 1 : ChatLine {
-                                        who: "Kate";
-                                        at: "15:20";
-                                        body: "REQ-023 修改已同步，请检查第 3 节。";
-                                    }
-                                    if root.chat-tab == 1 : ChatLine {
-                                        who: "Mike";
-                                        at: "15:32";
-                                        body: "已审阅，等待 ST-014 更新。";
+                                    Text {
+                                        text: root.workspace-open ? "当前工作区：" + root.workspace-root : "尚未打开工作区。请先在“此电脑”中打开一个驱动器。";
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        wrap: word-wrap;
                                     }
                                     Rectangle { vertical-stretch: 1; }
                                 }
@@ -1805,7 +1789,6 @@ export component AppWindow inherits Window {
                         }
                     }
 
-                    Rectangle {
                         height: 49px;
                         HorizontalLayout {
                             padding-left: 12px;
@@ -1853,33 +1836,16 @@ export component AppWindow inherits Window {
                             Btn {
                                 small: true;
                                 label: "AI 助手";
-                                clicked => { root.chat-tab = 0; root.chat-open = !root.chat-open; }
+                                clicked => { root.chat-open = !root.chat-open; }
                             }
+                            Rectangle { horizontal-stretch: 1; }
                             Btn {
                                 small: true;
-                                label: "团队";
-                                clicked => { root.chat-tab = 1; root.chat-open = !root.chat-open; }
+                                label: "在 Hermes 中打开";
+                                primary: true;
+                                visible: root.workspace-open;
+                                clicked => { root.open-in-hermes(); }
                             }
-                            Rectangle {
-                                horizontal-stretch: 3;
-                                height: 28px;
-                                border-radius: 14px;
-                                border-width: 1px;
-                                border-color: Palette.dock-line;
-                                background: Palette.surface;
-                                HorizontalLayout {
-                                    padding-left: 12px;
-                                    padding-right: 12px;
-                                    Text {
-                                        text: "向 AI 或成员发送消息…";
-                                        font-size: 12px;
-                                        color: Palette.header-text;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                }
-                            }
-                            Btn { small: true; label: "发送"; primary: true; clicked => { root.notice("AI 对话与团队通信尚未接入，当前为示例内容。"); } }
                         }
                     }
                 }
@@ -2081,11 +2047,7 @@ export component AppWindow inherits Window {
                         root.notice(root.workspace-open ? "当前工作区：" + root.workspace-root : "尚未打开工作区，请在“此电脑”中双击驱动器。");
                     }
                 }
-                MenuRow { label: "Research Team"; clicked => { root.notice("团队工作空间尚未接入，当前只支持个人工作区。"); } }
                 Rectangle { height: 9px; }
-                MenuRow { label: "成员与角色"; clicked => { root.notice("成员与角色尚未接入，当前只支持个人工作区。"); } }
-                MenuRow { label: "跨空间共享设置"; clicked => { root.notice("跨空间共享尚未接入，当前只支持个人工作区。"); } }
-                MenuRow { label: "账号与安全"; clicked => { root.notice("账号与安全设置尚未接入。"); } }
                 Rectangle { vertical-stretch: 1; }
             }
         }
@@ -2134,19 +2096,20 @@ export component AppWindow inherits Window {
             VerticalLayout {
                 padding: 14px;
                 spacing: 8px;
-                Text { text: "发现一个需要审阅的变更"; font-size: 14px; font-weight: 600; color: Palette.toast-text; }
+                Text { text: "标签建议"; font-size: 14px; font-weight: 600; color: Palette.toast-text; }
                 Text {
-                    text: "REQ-027 最近修改了要件，相关的 ST-032 测试尚未更新。";
+                    text: (root.selected >= 0 && !root.selected-is-folder)
+                        ? "为 " + root.selected-path + " 根据文件名与正文计算标签，结果只在本机生成。"
+                        : "先在文件列表中选择一个文件，再查看它的标签建议。";
                     font-size: 12px;
                     color: Palette.toast-text;
                     wrap: word-wrap;
                 }
-                Text { text: "证据：要件指纹变化 · 测试关系图 · 测试失败事件"; font-size: 11px; color: Palette.state-text; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
                     Rectangle { horizontal-stretch: 1; }
                     Btn { small: true; label: "稍后"; clicked => { root.suggest-open = false; } }
-                    Btn { small: true; label: "查看建议"; primary: true; clicked => { root.suggest-open = false; root.notice("该建议为示例内容，尚未接入真实数据。"); } }
+                    Btn { small: true; label: "查看建议"; primary: true; clicked => { root.suggest-open = false; root.analyse-tags(); } }
                 }
             }
         }
@@ -2223,23 +2186,6 @@ export component AppWindow inherits Window {
             }
         }
 
-        // Notice for pages and panels whose content is sample data and not connected yet.
-        Rectangle {
-            visible: root.section == 1 || root.section == 2 || root.chat-open;
-            x: root.width - 320px;
-            y: 92px;
-            width: 300px;
-            height: 26px;
-            border-radius: 6px;
-            background: Palette.chip;
-            Text {
-                text: root.chat-open ? "聊天为示例内容，尚未接入" : "示例内容，尚未接入真实数据";
-                font-size: 11px;
-                color: Palette.header-text;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
 
         // Name dialog (new folder, rename) and confirmation dialog (delete, restore).
         Rectangle {
