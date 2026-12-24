@@ -453,12 +453,13 @@ impl Engine {
         if evict_local {self.cas.evict(&version.content_hash)?;}
         Ok(obj)
     }
-    /// Path policy and sensitivity gate shared by every external transfer of `version`.
+    /// Path policy, sensitivity and workspace archive policy gate shared by every external transfer of `version`.
     /// Callers check `policy_valid` first.
     async fn check_external_transfer(&self,version:&VersionRecord)->Result<()>{
         let current=self.store.file_by_id(&version.file_id).await?.ok_or_else(||anyhow!("missing tracked file"))?;
         self.policy.read().map_err(|_|anyhow!("policy lock poisoned"))?.with(|policy| policy.allow_external(Path::new(&current.relative_path)))?;
         if version.sensitive||self.content_is_excluded(&version.content_hash).await? {bail!("sensitive version blocked from external storage");}
+        crate::folder_policy::check_external(&self.root)?;
         Ok(())
     }
     /// Uploads `version_id` now, or queues a backup job when the upload fails.

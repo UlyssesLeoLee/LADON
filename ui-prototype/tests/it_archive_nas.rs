@@ -21,6 +21,14 @@ fn arg(path: &Path) -> String {
     canonical(path).to_string_lossy().into_owned()
 }
 
+/// Uses an own settings folder whose defaults allow external archives, so that no setting or Google
+/// sign-in of the machine is read. New workspaces take these defaults.
+async fn use_settings(state: &mut State, dir: &Path, archive_mode: &str, allow_remote: bool) {
+    std::env::set_var("LADON_SETTINGS_DIR", dir);
+    let command = Command::SetFolderDefaults { archive_mode: archive_mode.into(), allow_remote };
+    assert!(matches!(app::handle(state, command).await, Reply::Settings(_)));
+}
+
 async fn init(state: &mut State, dir: &Path) {
     let reply = app::handle(state, Command::OpenDrive { path: arg(dir) }).await;
     assert!(matches!(reply, Reply::Opened { .. }), "open the workspace: {reply:?}");
@@ -71,12 +79,11 @@ async fn it_660_archive_version_targets() {
     fs::write(dir.join("plain.txt"), "plain secret words").unwrap();
     fs::write(dir.join("secret.txt"), "classified").unwrap();
     fs::write(dir.join(".LADONignore"), "secret.txt\n").unwrap();
-    // An empty settings folder, so that no Google sign-in of the machine is used.
     let settings = tempfile::tempdir().unwrap();
-    std::env::set_var("LADON_SETTINGS_DIR", settings.path());
     std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
     let mut state = State::new();
+    use_settings(&mut state, settings.path(), "personal_app_data", true).await;
     init(&mut state, &dir).await;
     capture(&mut state, "plain.txt").await;
     capture(&mut state, "secret.txt").await;
@@ -129,8 +136,10 @@ async fn it_661_restore_version() {
     let nas = tempfile::tempdir().unwrap();
     let nas_dir = canonical(nas.path());
     fs::write(dir.join("plain.txt"), "version one").unwrap();
+    let settings = tempfile::tempdir().unwrap();
     std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
     let mut state = State::new();
+    use_settings(&mut state, settings.path(), "personal_app_data", true).await;
     init(&mut state, &dir).await;
     capture(&mut state, "plain.txt").await;
     let version = first_version(&mut state, "plain.txt").await;
@@ -174,9 +183,11 @@ async fn it_662_archive_applies_rule_edited_after_open() {
     let nas_dir = canonical(nas.path());
     fs::write(dir.join("note.txt"), "captured before the rule change").unwrap();
     fs::write(dir.join(".LADONignore"), "other.txt\n").unwrap();
+    let settings = tempfile::tempdir().unwrap();
     std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
     let mut state = State::new();
+    use_settings(&mut state, settings.path(), "personal_app_data", true).await;
     init(&mut state, &dir).await;
     capture(&mut state, "note.txt").await;
     let version = first_version(&mut state, "note.txt").await;
@@ -191,4 +202,75 @@ async fn it_662_archive_applies_rule_edited_after_open() {
     );
     assert!(files_under(&nas_dir).is_empty(), "no archive object is written for the excluded file");
     std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+}
+
+fn assert_policy(reply: Reply, mode: Option<&str>, remote: bool) {
+    match reply {
+        Reply::FolderPolicy { archive_mode, allow_remote, .. } => {
+            assert_eq!(archive_mode.as_deref(), mode);
+            assert_eq!(allow_remote, remote);
+        }
+        other => panic!("expected FolderPolicy, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn it_663_folder_defaults_take_effect() {
+    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ws = tempfile::tempdir().unwrap();
+    let dir = canonical(ws.path());
+    let nas = tempfile::tempdir().unwrap();
+    let nas_dir = canonical(nas.path());
+    let settings = tempfile::tempdir().unwrap();
+    fs::write(dir.join("plain.txt"), "content").unwrap();
+    std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
+    std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "token-for-test");
+    std::env::remove_var("LADON_GOOGLE_FOLDER_ID");
+    let mut state = State::new();
+
+    // Broken settings stop the initialisation, and nothing is written.
+    std::env::set_var("LADON_SETTINGS_DIR", settings.path());
+    let settings_file = settings.path().join("app_settings.json");
+    fs::write(&settings_file, "{ not json").unwrap();
+    let reply = app::handle(&mut state, Command::OpenDrive { path: arg(&dir) }).await;
+    assert_failed(reply, FailKind::Kernel, app::MSG_SETTINGS_BROKEN);
+    assert!(!dir.join(".ladon").exists());
+    fs::remove_file(&settings_file).unwrap();
+
+    // A new workspace takes the local-only default: the archive is refused and writes nothing.
+    init(&mut state, &dir).await;
+    assert_policy(app::handle(&mut state, Command::LoadFolderPolicy).await, Some("local_only"), false);
+    capture(&mut state, "plain.txt").await;
+    let version_id = first_version(&mut state, "plain.txt").await;
+    let to_nas = Command::ArchiveVersion {
+        version_id: version_id.clone(),
+        target: ArchiveTarget::Nas { folder: nas_dir.to_string_lossy().into_owned() },
+    };
+    let refused = app::handle(&mut state, to_nas.clone()).await;
+    assert_failed(refused, FailKind::Refused, app::MSG_ARCHIVE_POLICY_REFUSED);
+
+    // Changed defaults leave this workspace alone, also when it is opened again.
+    use_settings(&mut state, settings.path(), "team_drive_folder", true).await;
+    init(&mut state, &dir).await;
+    assert_policy(app::handle(&mut state, Command::LoadFolderPolicy).await, Some("local_only"), false);
+    let refused = app::handle(&mut state, to_nas.clone()).await;
+    assert_failed(refused, FailKind::Refused, app::MSG_ARCHIVE_POLICY_REFUSED);
+    assert!(files_under(&nas_dir).is_empty());
+
+    // Applying them to the workspace allows the archive. The team mode needs its Drive folder.
+    assert_policy(app::handle(&mut state, Command::ApplyFolderDefaults).await, Some("team_drive_folder"), true);
+    let to_drive = Command::ArchiveVersion { version_id, target: ArchiveTarget::GoogleDrive };
+    let reply = app::handle(&mut state, to_drive).await;
+    assert_failed(reply, FailKind::Kernel, app::MSG_TEAM_FOLDER_MISSING);
+    assert!(matches!(app::handle(&mut state, to_nas.clone()).await, Reply::Archived { .. }));
+
+    // A workspace without a policy file is not restricted; a broken one refuses.
+    let policy_file = dir.join(".ladon/folder_policy.json");
+    fs::remove_file(&policy_file).unwrap();
+    assert_policy(app::handle(&mut state, Command::LoadFolderPolicy).await, None, true);
+    assert!(matches!(app::handle(&mut state, to_nas.clone()).await, Reply::Archived { .. }));
+    fs::write(&policy_file, "{ not json").unwrap();
+    assert_failed(app::handle(&mut state, to_nas).await, FailKind::Refused, app::MSG_POLICY_READ_FAILED);
+    std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+    std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
 }

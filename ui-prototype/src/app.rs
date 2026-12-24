@@ -17,10 +17,11 @@ use ladon_explorer::app_settings::{self, AppSettings};
 use ladon_explorer::engine::Engine;
 use ladon_explorer::google_oauth::OAuthClient;
 use ladon_explorer::storage_rules::ArchiveMode;
-use ladon_explorer::{policy, shell, tagging};
+use ladon_explorer::{folder_policy, policy, shell, tagging};
 
 use crate::model;
-use ladon_explorer::provider::{provider_from_env, FilesystemProvider, StorageProvider};
+use ladon_explorer::app_settings::FolderDefaults;
+use ladon_explorer::provider::{provider_for_policy, FilesystemProvider, StorageProvider, TEAM_FOLDER_MISSING};
 use std::ffi::c_void;
 use std::ptr;
 
@@ -72,6 +73,13 @@ pub const MSG_TOKEN_MISSING: &str =
 pub const MSG_GOOGLE_CLIENT_MISSING: &str =
     "已保存 Google 登录，但未设置环境变量 LADON_GOOGLE_CLIENT_ID，无法使用该登录。设置后请重新启动 LADON。";
 pub const MSG_ARCHIVE_REFUSED: &str = "该内容被标记为敏感，不能发送到外部位置。";
+pub const MSG_ARCHIVE_POLICY_REFUSED: &str =
+    "该工作区的归档策略不允许发送到外部位置。可在“设置 → 文件夹常规设置”中修改并应用到当前工作区。";
+pub const MSG_TEAM_FOLDER_MISSING: &str =
+    "该工作区归档到团队云盘文件夹，但未设置环境变量 LADON_GOOGLE_FOLDER_ID。设置后请重新启动 LADON。";
+pub const MSG_POLICY_READ_FAILED: &str = "无法读取该工作区的归档策略，外部归档已停止。重新应用默认值可修复。";
+pub const MSG_POLICY_SAVE_FAILED: &str = "无法保存该工作区的归档策略，请检查 .ladon 文件夹的写入权限。";
+pub const MSG_SETTINGS_BROKEN: &str = "LADON 设置文件无法读取，未初始化工作区。请先修正或删除 app_settings.json。";
 pub const MSG_ARCHIVE_FAILED: &str = "无法归档该版本，请稍后重试。";
 pub const MSG_RESTORE_DIVERGED: &str = "当前文件在工作区之外被修改，已停止恢复。请先记录当前版本后再恢复。";
 pub const MSG_RESTORE_COLD: &str = "该版本的内容不在本地，请先选择归档位置。";
@@ -139,6 +147,10 @@ pub enum Command {
     RemoveNas { name: String },
     /// Stores the folder defaults. `archive_mode` is `local_only`, `personal_app_data` or `team_drive_folder`.
     SetFolderDefaults { archive_mode: String, allow_remote: bool },
+    /// Reads the archive policy of the open workspace.
+    LoadFolderPolicy,
+    /// Replaces the archive policy of the open workspace with the saved folder defaults.
+    ApplyFolderDefaults,
     /// Removes the stored Google Drive sign-in.
     GoogleSignOut,
     /// Archives one version to a target.
@@ -270,6 +282,9 @@ pub enum Reply {
     },
     /// Reply to every settings command: the whole settings page.
     Settings(SettingsView),
+    /// Reply to `LoadFolderPolicy` and `ApplyFolderDefaults`. `archive_mode` is `None` for a workspace
+    /// without a policy, which is not restricted.
+    FolderPolicy { archive_mode: Option<String>, allow_remote: bool, applied: bool },
     /// Reply to `CopyPath`, with the relative path of the copy.
     Copied { relative_path: String },
     /// Reply to `RevealPath`.
@@ -381,6 +396,8 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
             settings.folder.allow_remote = allow_remote;
             Ok(())
         }),
+        Command::LoadFolderPolicy => load_folder_policy(state),
+        Command::ApplyFolderDefaults => apply_folder_defaults(state),
         Command::GoogleSignOut => in_settings_dir(|dir| {
             finish(dir, app_settings::google_sign_out(dir).and_then(|()| load_with_migration(dir)))
         }),
@@ -880,6 +897,13 @@ async fn init_candidate(state: &mut State, candidate: Candidate, message: &'stat
     if candidate.initialised {
         return open_candidate(state, candidate).await;
     }
+    let settings = settings_dir();
+    if settings.as_deref().is_some_and(|dir| app_settings::load(dir).is_err()) {
+        return failed(FailKind::Kernel, MSG_SETTINGS_BROKEN);
+    }
+    if folder_policy::prepare_new_workspace(&candidate.root, settings.as_deref()).is_err() {
+        return failed(FailKind::Kernel, message);
+    }
     let rule_mtime = rule_file_mtime(&candidate.root);
     match Engine::init(&candidate.root).await {
         Ok(engine) => {
@@ -1333,8 +1357,47 @@ fn mutate_settings(change: impl FnOnce(&mut AppSettings) -> anyhow::Result<()>) 
     })
 }
 
+/// The archive policy of the open workspace.
+fn load_folder_policy(state: &State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    match folder_policy::load(&engine.root) {
+        Ok(policy) => folder_policy_reply(policy.as_ref(), false),
+        Err(_) => failed(FailKind::Kernel, MSG_POLICY_READ_FAILED),
+    }
+}
+
+/// Copies the saved folder defaults into the open workspace.
+fn apply_folder_defaults(state: &State) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    in_settings_dir(|dir| {
+        let defaults = match app_settings::load(dir) {
+            Ok(settings) => settings.folder,
+            Err(err) => return failed(FailKind::Kernel, &format!("{err:#}")),
+        };
+        match folder_policy::save(&engine.root, &defaults) {
+            Ok(()) => folder_policy_reply(Some(&defaults), true),
+            Err(_) => failed(FailKind::Kernel, MSG_POLICY_SAVE_FAILED),
+        }
+    })
+}
+
+fn folder_policy_reply(policy: Option<&FolderDefaults>, applied: bool) -> Reply {
+    Reply::FolderPolicy {
+        archive_mode: policy.map(|policy| archive_mode_key(policy.archive_mode).to_string()),
+        allow_remote: policy.is_none_or(|policy| policy.allow_remote),
+        applied,
+    }
+}
+
 /// Provider of an archive target. A NAS folder must exist; the Google Drive token must be set.
-fn provider_for(target: &ArchiveTarget) -> Result<Box<dyn StorageProvider>, Reply> {
+/// The workspace policy selects the Google Drive location.
+fn provider_for(target: &ArchiveTarget, policy: Option<&FolderDefaults>) -> Result<Box<dyn StorageProvider>, Reply> {
     match target {
         ArchiveTarget::Nas { folder } => {
             let path = PathBuf::from(folder);
@@ -1351,7 +1414,10 @@ fn provider_for(target: &ArchiveTarget) -> Result<Box<dyn StorageProvider>, Repl
             if !google_env_token_set() && OAuthClient::from_env().is_err() {
                 return Err(failed(FailKind::Kernel, MSG_GOOGLE_CLIENT_MISSING));
             }
-            provider_from_env("google_drive", None).map_err(|_| failed(FailKind::Kernel, MSG_ARCHIVE_FAILED))
+            provider_for_policy("google_drive", None, policy).map_err(|err| {
+                let missing = err.to_string() == TEAM_FOLDER_MISSING;
+                failed(FailKind::Kernel, if missing { MSG_TEAM_FOLDER_MISSING } else { MSG_ARCHIVE_FAILED })
+            })
         }
     }
 }
@@ -1363,10 +1429,18 @@ async fn archive_version(state: &mut State, version_id: &str, target: &ArchiveTa
     let Some(engine) = engine.as_ref() else {
         return failed(FailKind::NoWorkspace, MSG_NO_WORKSPACE);
     };
+    // The kernel checks the policy again; here it gives the reason before the key and the target do.
+    let policy = match folder_policy::load(&engine.root) {
+        Ok(policy) => policy,
+        Err(_) => return failed(FailKind::Refused, MSG_POLICY_READ_FAILED),
+    };
+    if policy.as_ref().is_some_and(|policy| !folder_policy::allows_external(policy)) {
+        return failed(FailKind::Refused, MSG_ARCHIVE_POLICY_REFUSED);
+    }
     if std::env::var_os("LADON_ARCHIVE_KEY_HEX").is_none_or(|value| value.is_empty()) {
         return failed(FailKind::Kernel, MSG_ARCHIVE_KEY_MISSING);
     }
-    let provider = match provider_for(target) {
+    let provider = match provider_for(target, policy.as_ref()) {
         Ok(provider) => provider,
         Err(reply) => return reply,
     };
@@ -1759,7 +1833,7 @@ async fn restore_version(state: &State, version_id: &str, target: Option<&Archiv
         Ok(engine) => engine,
         Err(reply) => return reply,
     };
-    let provider = match target.map(provider_for).transpose() {
+    let provider = match target.map(|target| provider_for(target, None)).transpose() {
         Ok(provider) => provider,
         Err(reply) => return reply,
     };
@@ -2048,7 +2122,7 @@ mod google_connection_tests {
         std::env::set_var("LADON_SETTINGS_DIR", settings.path());
         std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
         assert!(!google_connected());
-        match provider_for(&ArchiveTarget::GoogleDrive) {
+        match provider_for(&ArchiveTarget::GoogleDrive, None) {
             Err(Reply::Failed { message, .. }) => assert_eq!(message, MSG_TOKEN_MISSING),
             _ => panic!("expected the not-connected message"),
         }
@@ -2056,17 +2130,17 @@ mod google_connection_tests {
         ladon_explorer::google_oauth::save_refresh_token(settings.path(), "refresh-value-for-test").unwrap();
         assert!(google_connected(), "a saved sign-in counts as connected");
         std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
-        match provider_for(&ArchiveTarget::GoogleDrive) {
+        match provider_for(&ArchiveTarget::GoogleDrive, None) {
             Err(Reply::Failed { message, .. }) => assert_eq!(message, MSG_GOOGLE_CLIENT_MISSING),
             _ => panic!("expected the missing client ID message"),
         }
         std::env::set_var("LADON_GOOGLE_CLIENT_ID", "client-id-for-test");
-        assert!(provider_for(&ArchiveTarget::GoogleDrive).is_ok(), "a saved sign-in and a client ID are enough");
+        assert!(provider_for(&ArchiveTarget::GoogleDrive, None).is_ok(), "a saved sign-in and a client ID are enough");
         std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
 
         std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "token-value-for-test");
         assert!(google_connected());
-        assert!(provider_for(&ArchiveTarget::GoogleDrive).is_ok(), "the environment token needs no client ID");
+        assert!(provider_for(&ArchiveTarget::GoogleDrive, None).is_ok(), "the environment token needs no client ID");
         std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
         std::env::remove_var("LADON_SETTINGS_DIR");
     }

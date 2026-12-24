@@ -6,6 +6,8 @@ use serde_json::json;
 use std::{path::{Path,PathBuf},fs,sync::Mutex,time::{Duration,Instant}};
 use crate::crypto::is_digest;
 use crate::google_oauth;
+use crate::app_settings::FolderDefaults;
+use crate::storage_rules::ArchiveMode;
 
 #[async_trait]
 pub trait StorageProvider: Send+Sync {
@@ -298,7 +300,32 @@ fn upload_deadline(len:usize)->Duration{
 #[derive(serde::Deserialize)]
 struct DriveCreate{ id:String }
 
+/// Where new objects go in Google Drive.
+#[derive(Debug,Clone,PartialEq,Eq)]
+struct DrivePlace { folder_id:Option<String>, appdata:bool }
+
+/// The archive mode of the workspace decides the place. Without a workspace policy, or with a
+/// local-only one (which the engine refuses anyway), the environment decides.
+fn drive_place(policy:Option<&FolderDefaults>,folder_id:Option<String>,env_appdata:bool)->Result<DrivePlace>{
+    match policy.map(|p|p.archive_mode) {
+        Some(ArchiveMode::PersonalAppData)=>Ok(DrivePlace{folder_id:None,appdata:true}),
+        Some(ArchiveMode::TeamDriveFolder)=>{
+            let folder_id=folder_id.filter(|id|!id.trim().is_empty()).context(TEAM_FOLDER_MISSING)?;
+            Ok(DrivePlace{folder_id:Some(folder_id),appdata:false})
+        }
+        Some(ArchiveMode::LocalOnly)|None=>Ok(DrivePlace{folder_id,appdata:env_appdata}),
+    }
+}
+
+/// Error text when a workspace archives to a team Drive folder and no folder is configured.
+pub const TEAM_FOLDER_MISSING:&str="LADON_GOOGLE_FOLDER_ID is required for the team Drive folder";
+
 pub fn provider_from_env(kind:&str,path:Option<&Path>)->Result<Box<dyn StorageProvider>>{
+    provider_for_policy(kind,path,None)
+}
+
+/// `provider_from_env` for an upload from a workspace with the given archive policy.
+pub fn provider_for_policy(kind:&str,path:Option<&Path>,policy:Option<&FolderDefaults>)->Result<Box<dyn StorageProvider>>{
     match kind {
         "local"=>{
             let root=path.context("--destination required for local storage")?;
@@ -312,8 +339,8 @@ pub fn provider_from_env(kind:&str,path:Option<&Path>)->Result<Box<dyn StoragePr
             Ok(Box::new(provider))
         }
         "google_drive"=>{
-            let folder_id=std::env::var("LADON_GOOGLE_FOLDER_ID").ok();
-            let appdata=std::env::var("LADON_GOOGLE_MODE").ok().as_deref()==Some("appdata");
+            let env_appdata=std::env::var("LADON_GOOGLE_MODE").ok().as_deref()==Some("appdata");
+            let DrivePlace{folder_id,appdata}=drive_place(policy,std::env::var("LADON_GOOGLE_FOLDER_ID").ok(),env_appdata)?;
             // Order: a non-empty environment token, then the stored sign-in, then the error.
             let provider=match std::env::var("LADON_GOOGLE_ACCESS_TOKEN").ok().filter(|t|!t.trim().is_empty()) {
                 Some(token)=>GoogleDriveProvider::new(token,folder_id)?,
@@ -341,6 +368,20 @@ mod tests {
         let hash=crate::crypto::digest(b"hello");
         let locator=p.put(&hash,b"encrypted payload").await.unwrap();
         assert_eq!(p.get(&locator).await.unwrap(),b"encrypted payload");
+    }
+    #[test]
+    fn drive_place_follows_the_workspace_mode(){
+        let policy=|archive_mode|FolderDefaults{archive_mode,allow_remote:true};
+        let folder=||Some("folder-1".to_string());
+        let personal=policy(ArchiveMode::PersonalAppData);
+        assert_eq!(drive_place(Some(&personal),folder(),false).unwrap(),DrivePlace{folder_id:None,appdata:true});
+        let team=policy(ArchiveMode::TeamDriveFolder);
+        assert_eq!(drive_place(Some(&team),folder(),true).unwrap(),DrivePlace{folder_id:folder(),appdata:false});
+        for missing in [None,Some(" ".to_string())] {
+            assert_eq!(drive_place(Some(&team),missing,false).unwrap_err().to_string(),TEAM_FOLDER_MISSING);
+        }
+        assert_eq!(drive_place(None,folder(),false).unwrap(),DrivePlace{folder_id:folder(),appdata:false});
+        assert_eq!(drive_place(None,None,true).unwrap(),DrivePlace{folder_id:None,appdata:true});
     }
     #[test]
     fn ut_provider_02_id_validation(){

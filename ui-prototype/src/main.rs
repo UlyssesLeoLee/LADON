@@ -212,6 +212,15 @@ fn wire_callbacks(window: &AppWindow) {
         }
     });
 
+    window.on_apply_folder_defaults({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                send_command(ui, app::Command::ApplyFolderDefaults);
+            });
+        }
+    });
+
     window.on_google_sign_out({
         let weak = weak.clone();
         move || {
@@ -476,6 +485,8 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             clear_folder(ui);
             set_status(ui, OPENED_STATUS, false);
             send_command(ui, app::Command::ListFolder { relative_dir: pending_folder.unwrap_or_default() });
+            ui.set_workspace_policy_text("".into());
+            queue_command(ui, app::Command::LoadFolderPolicy);
         }
         app::Reply::NeedsInit { .. } => set_status(ui, app::MSG_NO_WORKSPACE, false),
         app::Reply::Folder { relative_dir, rows, truncated } => {
@@ -685,6 +696,12 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             ui.set_api_list(ModelRc::new(VecModel::from(api)));
             if settings_change {
                 set_status(ui, SETTINGS_SAVED_STATUS, false);
+            }
+        }
+        app::Reply::FolderPolicy { archive_mode, allow_remote, applied } => {
+            ui.set_workspace_policy_text(model::folder_policy_text(archive_mode.as_deref(), allow_remote).into());
+            if applied {
+                set_status(ui, "已把默认值应用到当前工作区。", false);
             }
         }
         app::Reply::Failed { message, .. } => set_status(ui, &message, true),

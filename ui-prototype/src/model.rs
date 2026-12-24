@@ -302,6 +302,19 @@ pub fn drive_rows(entries: &[(char, bool)]) -> Vec<DriveRow> {
         .collect()
 }
 
+/// Archive policy of the open workspace as one line of the settings page. `None` is a workspace
+/// from before the policy existed, which is not restricted.
+pub fn folder_policy_text(archive_mode: Option<&str>, allow_remote: bool) -> String {
+    let mode = match archive_mode {
+        None => return "当前工作区：没有归档策略（在该功能之前创建），归档不受限制。".to_string(),
+        Some("personal_app_data") => "个人应用数据",
+        Some("team_drive_folder") => "团队云盘文件夹",
+        Some(_) => "仅本地",
+    };
+    let remote = if allow_remote { "开" } else { "关" };
+    format!("当前工作区：{mode}，允许远程：{remote}。")
+}
+
 /// Status text of a drive row on the This PC page.
 pub fn drive_status_text(initialised: bool) -> &'static str {
     if initialised {

@@ -11,7 +11,8 @@ use crate::{
     model::FileRecord,
     nema,
     policy::{self, is_root_rule_event, needs_full_scan},
-    provider::provider_from_env,
+    folder_policy,
+    provider::{provider_for_policy, provider_from_env},
     search, shell,
     shell::ShellResult,
     tagging,
@@ -401,6 +402,7 @@ pub async fn run<H: Host>(cli: Cli, host: &H) -> Result<()> {
         Command::ShellMenu { file } => shell_menu(host, &root, &file),
         Command::ShellHostInternal { file } => shell_host_internal(host, &root, &file).await,
         Command::Init => {
+            folder_policy::prepare_new_workspace(&root, host.settings_dir().as_deref())?;
             let engine = Engine::init(&root).await?;
             println!("Initialized: {}", engine.root.display());
             Ok(())
@@ -633,7 +635,8 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
             destination,
             evict_local,
         } => {
-            let adapter = provider_from_env(&provider, destination.as_deref())?;
+            let policy = folder_policy::load(&engine.root)?;
+            let adapter = provider_for_policy(&provider, destination.as_deref(), policy.as_ref())?;
             let object = engine
                 .archive_version(&version_id, adapter.as_ref(), evict_local)
                 .await?;

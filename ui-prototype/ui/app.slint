@@ -314,6 +314,8 @@ export component AppWindow inherits Window {
     in-out property <[NasItem]> nas-list: [];
     in-out property <string> folder-archive-mode: "local_only";
     in-out property <bool> folder-allow-remote: false;
+    // Archive policy of the open workspace, as one line of text.
+    in-out property <string> workspace-policy-text: "";
     in-out property <[ApiItem]> api-list: [];
     in-out property <string> file-space-id: "";
     in-out property <[FileSpaceItem]> file-space-rows: [];
@@ -349,6 +351,7 @@ export component AppWindow inherits Window {
     callback add-nas(string, string);
     callback remove-nas(string);
     callback set-folder-defaults(string, bool);
+    callback apply-folder-defaults();
     callback google-sign-out();
     callback archive-version(int, string);
     callback restore-version(int);
@@ -1581,10 +1584,24 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 Text {
-                                    text: "默认值已保存到设置文件；新建工作区时尚未读取它们，目前只作为记录。";
+                                    text: "新建工作区时会采用这些默认值，之后修改默认值不影响已有的工作区。“仅本地”或“允许远程：关”时，不能归档到 NAS 或 Google Drive。此设置只管归档，不影响 Hermes。";
                                     font-size: 12px;
                                     color: Palette.muted;
                                     wrap: word-wrap;
+                                }
+                                if root.workspace-open : Text {
+                                    text: root.workspace-policy-text;
+                                    font-size: 12px;
+                                    color: Palette.text;
+                                    wrap: word-wrap;
+                                }
+                                if root.workspace-open : HorizontalLayout {
+                                    alignment: start;
+                                    Btn {
+                                        label: "应用到当前工作区";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.apply-folder-defaults(); }
+                                    }
                                 }
                             }
                         }
