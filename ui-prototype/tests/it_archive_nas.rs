@@ -71,6 +71,9 @@ async fn it_660_archive_version_targets() {
     fs::write(dir.join("plain.txt"), "plain secret words").unwrap();
     fs::write(dir.join("secret.txt"), "classified").unwrap();
     fs::write(dir.join(".LADONignore"), "secret.txt\n").unwrap();
+    // An empty settings folder, so that no Google sign-in of the machine is used.
+    let settings = tempfile::tempdir().unwrap();
+    std::env::set_var("LADON_SETTINGS_DIR", settings.path());
     std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
     let mut state = State::new();

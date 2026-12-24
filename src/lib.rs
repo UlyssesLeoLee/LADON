@@ -21,6 +21,7 @@ pub mod agent_api;
 
 // V1.3 additions: verified archival journal, deterministic policies, adaptive layout, grounded suggestions.
 pub mod storage_rules;
+pub mod app_settings;
 pub mod cloud_journal;
 pub mod ui_layout;
 pub mod emergence;

@@ -2148,7 +2148,7 @@ pub async fn run_hermes_cmd(engine: &Engine, args: &HermesArgs) -> Result<i32> {
                 ..LaunchOptions::default()
             };
             let mut consent = StdinConsent;
-            let outcome = launch_hermes(
+            let result = launch_hermes(
                 engine,
                 &opts,
                 &presence,
@@ -2156,9 +2156,28 @@ pub async fn run_hermes_cmd(engine: &Engine, args: &HermesArgs) -> Result<i32> {
                 &mut consent,
                 &mut |msg| println!("{msg}"),
             )
-            .await?;
-            println!("Hermes 已退出（代码 {}）。", outcome.exit_code);
-            Ok(if outcome.exit_code == 0 { 0 } else { 4 })
+            .await;
+            match result {
+                Ok(outcome) => {
+                    println!("Hermes 已退出（代码 {}）。", outcome.exit_code);
+                    Ok(if outcome.exit_code == 0 { 0 } else { 4 })
+                }
+                Err(err) => {
+                    // This window is opened for the user: keep it open until they have read the error.
+                    println!("无法启动 Hermes：\n{err:#}");
+                    if format!("{err:#}").contains("E_SCHEMA_OUTDATED") {
+                        let root = engine.root.display().to_string();
+                        let root = root.strip_prefix(r"\\?\").unwrap_or(&root).trim_end_matches('\\');
+                        println!("请先在终端运行下面的命令升级此工作区的数据库，然后重试：");
+                        // A drive root keeps no trailing backslash inside quotes: it would escape the closing quote.
+                        println!("  ladon --root \"{root}{}\" doc migrate", if root.ends_with(':') { "/" } else { "" });
+                    }
+                    println!("按 Enter 关闭此窗口。");
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                    Ok(4)
+                }
+            }
         }
         HermesCmd::Status { json } => {
             let rows = session_status_rows(engine).await?;

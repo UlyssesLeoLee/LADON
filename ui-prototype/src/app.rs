@@ -13,7 +13,10 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chrono::{FixedOffset, Local};
+use ladon_explorer::app_settings::{self, AppSettings};
 use ladon_explorer::engine::Engine;
+use ladon_explorer::google_oauth::OAuthClient;
+use ladon_explorer::storage_rules::ArchiveMode;
 use ladon_explorer::{policy, shell, tagging};
 
 use crate::model;
@@ -64,7 +67,10 @@ pub const MSG_DELETE_FAILED: &str = "无法移入回收站，请稍后重试。"
 pub const MSG_NAS_FOLDER_INVALID: &str = "请输入一个已存在的 NAS 文件夹的绝对路径。";
 pub const MSG_SETTINGS_FAILED: &str = "无法保存设置，请检查 LADON 设置文件夹的写入权限。";
 pub const MSG_ARCHIVE_KEY_MISSING: &str = "未设置归档密钥（环境变量 LADON_ARCHIVE_KEY_HEX）。";
-pub const MSG_TOKEN_MISSING: &str = "未设置 Google Drive 访问令牌（环境变量 LADON_GOOGLE_ACCESS_TOKEN）。";
+pub const MSG_TOKEN_MISSING: &str =
+    "尚未连接 Google Drive：请在终端运行 ladon google-login，或设置环境变量 LADON_GOOGLE_ACCESS_TOKEN。";
+pub const MSG_GOOGLE_CLIENT_MISSING: &str =
+    "已保存 Google 登录，但未设置环境变量 LADON_GOOGLE_CLIENT_ID，无法使用该登录。设置后请重新启动 LADON。";
 pub const MSG_ARCHIVE_REFUSED: &str = "该内容被标记为敏感，不能发送到外部位置。";
 pub const MSG_ARCHIVE_FAILED: &str = "无法归档该版本，请稍后重试。";
 pub const MSG_RESTORE_DIVERGED: &str = "当前文件在工作区之外被修改，已停止恢复。请先记录当前版本后再恢复。";
@@ -125,10 +131,16 @@ pub enum Command {
     RenamePath { relative_path: String, new_name: String },
     /// Moves a file or folder of the workspace to the Recycle Bin.
     DeletePath { relative_path: String },
-    /// Reads the settings: the NAS folder and whether the Google Drive token is set.
+    /// Reads the settings page: NAS roots, folder defaults, Google Drive sign-in and API capabilities.
     LoadSettings,
-    /// Stores the NAS folder in the settings.
-    SetNasFolder { path: String },
+    /// Adds a named NAS root. The directory must exist and accept writes.
+    AddNas { name: String, path: String },
+    /// Removes the NAS root with this name.
+    RemoveNas { name: String },
+    /// Stores the folder defaults. `archive_mode` is `local_only`, `personal_app_data` or `team_drive_folder`.
+    SetFolderDefaults { archive_mode: String, allow_remote: bool },
+    /// Removes the stored Google Drive sign-in.
+    GoogleSignOut,
     /// Archives one version to a target.
     ArchiveVersion { version_id: String, target: ArchiveTarget },
     /// Restores one version over its file. `target` is the archive to read cold content from.
@@ -160,6 +172,34 @@ pub enum Command {
     GetChangePlan { relative_path: String },
     /// Starts an interactive Hermes session for the open workspace, in a new console window.
     OpenInHermes,
+}
+
+/// One NAS root as the settings page shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NasRow {
+    pub name: String,
+    pub root: String,
+}
+
+/// One Agent API capability as the settings page shows it. Listed only; nothing here changes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiRow {
+    pub name: String,
+    pub status: String,
+    pub requires_approval: bool,
+}
+
+/// The settings page. The Google Drive token itself is never part of it, only whether it is present.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingsView {
+    pub nas: Vec<NasRow>,
+    pub archive_mode: String,
+    pub allow_remote: bool,
+    /// A refresh token saved by `ladon google-login` is present.
+    pub google_signed_in: bool,
+    /// The environment variable `LADON_GOOGLE_ACCESS_TOKEN` is set. The archive uses this token.
+    pub google_token_set: bool,
+    pub api: Vec<ApiRow>,
 }
 
 /// Why a text diff is not shown.
@@ -228,8 +268,8 @@ pub enum Reply {
         authorization_valid: bool,
         authorization_message: Option<String>,
     },
-    /// Reply to `LoadSettings` and `SetNasFolder`.
-    Settings { nas_folder: Option<String>, google_token_set: bool },
+    /// Reply to every settings command: the whole settings page.
+    Settings(SettingsView),
     /// Reply to `CopyPath`, with the relative path of the copy.
     Copied { relative_path: String },
     /// Reply to `RevealPath`.
@@ -324,8 +364,26 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         Command::CreateFolder { relative_dir, name } => create_folder(state, &relative_dir, &name),
         Command::RenamePath { relative_path, new_name } => rename_path(state, &relative_path, &new_name).await,
         Command::DeletePath { relative_path } => delete_path(state, &relative_path).await,
-        Command::LoadSettings => settings_reply(),
-        Command::SetNasFolder { path } => set_nas_folder(&path),
+        Command::LoadSettings => in_settings_dir(|dir| finish(dir, load_with_migration(dir))),
+        Command::AddNas { name, path } => mutate_settings(move |settings| {
+            if !Path::new(&path).is_absolute() || !Path::new(&path).is_dir() {
+                anyhow::bail!("{MSG_NAS_FOLDER_INVALID}");
+            }
+            settings.add_nas(&name, Path::new(&path))
+        }),
+        Command::RemoveNas { name } => mutate_settings(move |settings| {
+            settings.remove_nas(&name);
+            Ok(())
+        }),
+        Command::SetFolderDefaults { archive_mode, allow_remote } => mutate_settings(move |settings| {
+            settings.folder.archive_mode = parse_archive_mode(&archive_mode)
+                .ok_or_else(|| anyhow::anyhow!("未知的归档方式: {archive_mode}"))?;
+            settings.folder.allow_remote = allow_remote;
+            Ok(())
+        }),
+        Command::GoogleSignOut => in_settings_dir(|dir| {
+            finish(dir, app_settings::google_sign_out(dir).and_then(|()| load_with_migration(dir)))
+        }),
         Command::ArchiveVersion { version_id, target } => archive_version(state, &version_id, &target).await,
         Command::RestoreVersion { version_id, target } => restore_version(state, &version_id, target.as_ref()).await,
         Command::GetRestorePlan { version_id } => get_restore_plan(state, &version_id).await,
@@ -1176,40 +1234,103 @@ fn settings_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("LADON"))
 }
 
-/// The NAS folder stored in the settings, when it still exists.
-fn stored_nas_folder() -> Option<String> {
-    let text = fs::read_to_string(settings_dir()?.join("nas-folder.txt")).ok()?;
-    let first = text.lines().next()?.trim().to_string();
-    let path = Path::new(&first);
-    (path.is_absolute() && path.is_dir()).then_some(first)
-}
-
-/// The settings as the window shows them. The token is only tested for presence, never read into a reply.
-fn settings_reply() -> Reply {
-    Reply::Settings {
-        nas_folder: stored_nas_folder(),
-        google_token_set: std::env::var_os("LADON_GOOGLE_ACCESS_TOKEN").is_some_and(|value| !value.is_empty()),
+/// Runs a settings action in the settings folder, or reports that there is none.
+fn in_settings_dir(run: impl FnOnce(&Path) -> Reply) -> Reply {
+    match settings_dir() {
+        Some(dir) => run(&dir),
+        None => failed(FailKind::Kernel, MSG_SETTINGS_FAILED),
     }
 }
 
-/// Stores the NAS folder. The file is written to a temporary name and then renamed.
-fn set_nas_folder(path: &str) -> Reply {
-    let folder = Path::new(path);
-    if !folder.is_absolute() || !folder.is_dir() {
-        return failed(FailKind::InvalidPath, MSG_NAS_FOLDER_INVALID);
+/// Settings key of an archive mode, as the settings page and the commands use it.
+fn archive_mode_key(mode: ArchiveMode) -> &'static str {
+    match mode {
+        ArchiveMode::LocalOnly => "local_only",
+        ArchiveMode::PersonalAppData => "personal_app_data",
+        ArchiveMode::TeamDriveFolder => "team_drive_folder",
     }
-    let Some(dir) = settings_dir() else {
-        return failed(FailKind::Kernel, MSG_SETTINGS_FAILED);
-    };
-    let target = dir.join("nas-folder.txt");
-    let temp = dir.join("nas-folder.txt.tmp");
-    let written = fs::create_dir_all(&dir)
-        .and_then(|()| fs::write(&temp, format!("{path}\n")))
-        .and_then(|()| fs::rename(&temp, &target));
-    match written {
-        Ok(()) => settings_reply(),
-        Err(_) => failed(FailKind::Kernel, MSG_SETTINGS_FAILED),
+}
+
+fn parse_archive_mode(key: &str) -> Option<ArchiveMode> {
+    match key {
+        "local_only" => Some(ArchiveMode::LocalOnly),
+        "personal_app_data" => Some(ArchiveMode::PersonalAppData),
+        "team_drive_folder" => Some(ArchiveMode::TeamDriveFolder),
+        _ => None,
     }
+}
+
+/// Loads the settings. A NAS folder saved by an earlier version (`nas-folder.txt`) is moved into the
+/// settings once, and its file is renamed so that removing the NAS later does not bring it back.
+fn load_with_migration(dir: &Path) -> anyhow::Result<AppSettings> {
+    let mut settings = app_settings::load(dir)?;
+    let legacy = dir.join("nas-folder.txt");
+    if settings.nas.is_empty() && legacy.is_file() {
+        let first = fs::read_to_string(&legacy)
+            .ok()
+            .and_then(|text| text.lines().next().map(|line| line.trim().to_string()))
+            .unwrap_or_default();
+        let path = Path::new(&first);
+        if path.is_absolute() && path.is_dir() {
+            // An unwritable folder is not imported; its file is kept under the new name below.
+            let _ = settings.add_nas("默认 NAS", path);
+        }
+        app_settings::save(dir, &settings)?;
+        fs::rename(&legacy, dir.join("nas-folder.txt.migrated"))?;
+    }
+    Ok(settings)
+}
+
+/// Whether the environment variable with the Google Drive access token is set. Only presence is read.
+fn google_env_token_set() -> bool {
+    std::env::var_os("LADON_GOOGLE_ACCESS_TOKEN").is_some_and(|value| !value.is_empty())
+}
+
+/// Whether Google Drive can be used: the environment token is set, or a sign-in is saved.
+fn google_connected() -> bool {
+    google_env_token_set() || settings_dir().is_some_and(|dir| app_settings::google_signed_in(&dir).unwrap_or(false))
+}
+
+fn settings_view(dir: &Path, settings: &AppSettings) -> anyhow::Result<SettingsView> {
+    Ok(SettingsView {
+        nas: settings
+            .nas
+            .iter()
+            .map(|entry| NasRow { name: entry.name.clone(), root: entry.root.display().to_string() })
+            .collect(),
+        archive_mode: archive_mode_key(settings.folder.archive_mode).to_string(),
+        allow_remote: settings.folder.allow_remote,
+        google_signed_in: app_settings::google_signed_in(dir)?,
+        google_token_set: google_env_token_set(),
+        api: app_settings::api_capabilities()
+            .into_iter()
+            .map(|cap| ApiRow {
+                name: cap.name.to_string(),
+                status: cap.status.to_string(),
+                requires_approval: cap.requires_approval,
+            })
+            .collect(),
+    })
+}
+
+/// Turns the outcome of a settings action into the reply. A broken settings file is shown with its own message.
+fn finish(dir: &Path, settings: anyhow::Result<AppSettings>) -> Reply {
+    match settings.and_then(|settings| settings_view(dir, &settings)) {
+        Ok(view) => Reply::Settings(view),
+        Err(err) => failed(FailKind::Kernel, &format!("{err:#}")),
+    }
+}
+
+/// Loads the settings, applies one change and saves them. Nothing is saved when the change fails.
+fn mutate_settings(change: impl FnOnce(&mut AppSettings) -> anyhow::Result<()>) -> Reply {
+    in_settings_dir(|dir| {
+        let settings = load_with_migration(dir).and_then(|mut settings| {
+            change(&mut settings)?;
+            app_settings::save(dir, &settings)?;
+            Ok(settings)
+        });
+        finish(dir, settings)
+    })
 }
 
 /// Provider of an archive target. A NAS folder must exist; the Google Drive token must be set.
@@ -1223,8 +1344,12 @@ fn provider_for(target: &ArchiveTarget) -> Result<Box<dyn StorageProvider>, Repl
             Ok(Box::new(FilesystemProvider::new("nas", path)))
         }
         ArchiveTarget::GoogleDrive => {
-            if std::env::var_os("LADON_GOOGLE_ACCESS_TOKEN").is_none_or(|value| value.is_empty()) {
+            if !google_connected() {
                 return Err(failed(FailKind::Kernel, MSG_TOKEN_MISSING));
+            }
+            // The kernel uses the environment token first, then the saved sign-in, which needs the client ID.
+            if !google_env_token_set() && OAuthClient::from_env().is_err() {
+                return Err(failed(FailKind::Kernel, MSG_GOOGLE_CLIENT_MISSING));
             }
             provider_from_env("google_drive", None).map_err(|_| failed(FailKind::Kernel, MSG_ARCHIVE_FAILED))
         }
@@ -1909,5 +2034,40 @@ mod tests {
             0,
             "recycle flags must ask before a permanent delete"
         );
+    }
+}
+
+#[cfg(test)]
+mod google_connection_tests {
+    use super::*;
+
+    /// One test for the whole flow: it changes process-wide environment variables.
+    #[test]
+    fn google_drive_is_connected_by_env_token_or_saved_sign_in() {
+        let settings = tempfile::tempdir().unwrap();
+        std::env::set_var("LADON_SETTINGS_DIR", settings.path());
+        std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
+        assert!(!google_connected());
+        match provider_for(&ArchiveTarget::GoogleDrive) {
+            Err(Reply::Failed { message, .. }) => assert_eq!(message, MSG_TOKEN_MISSING),
+            _ => panic!("expected the not-connected message"),
+        }
+
+        ladon_explorer::google_oauth::save_refresh_token(settings.path(), "refresh-value-for-test").unwrap();
+        assert!(google_connected(), "a saved sign-in counts as connected");
+        std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
+        match provider_for(&ArchiveTarget::GoogleDrive) {
+            Err(Reply::Failed { message, .. }) => assert_eq!(message, MSG_GOOGLE_CLIENT_MISSING),
+            _ => panic!("expected the missing client ID message"),
+        }
+        std::env::set_var("LADON_GOOGLE_CLIENT_ID", "client-id-for-test");
+        assert!(provider_for(&ArchiveTarget::GoogleDrive).is_ok(), "a saved sign-in and a client ID are enough");
+        std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
+
+        std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "token-value-for-test");
+        assert!(google_connected());
+        assert!(provider_for(&ArchiveTarget::GoogleDrive).is_ok(), "the environment token needs no client ID");
+        std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
+        std::env::remove_var("LADON_SETTINGS_DIR");
     }
 }

@@ -45,6 +45,19 @@ export struct DriveItem {
     capacity-text: string,
 }
 
+// One NAS root of the settings page.
+export struct NasItem {
+    name: string,
+    root: string,
+}
+
+// One Agent API capability of the settings page.
+export struct ApiItem {
+    name: string,
+    status: string,
+    approval: string,
+}
+
 // One file of the FileSpace snapshot.
 export struct FileSpaceItem {
     path: string,
@@ -292,8 +305,16 @@ export component AppWindow inherits Window {
     in-out property <bool> history-available: false;
     in-out property <[DriveItem]> drives: [];
     in-out property <int> drive-selected: -1;
+    // Settings page. nas-folder is the first NAS root, which the archive and restore buttons use.
     in-out property <string> nas-folder: "";
+    // google-token-set: Google Drive can be used (environment token or saved sign-in).
     in-out property <bool> google-token-set: false;
+    in-out property <bool> google-env-token-set: false;
+    in-out property <bool> google-signed-in: false;
+    in-out property <[NasItem]> nas-list: [];
+    in-out property <string> folder-archive-mode: "local_only";
+    in-out property <bool> folder-allow-remote: false;
+    in-out property <[ApiItem]> api-list: [];
     in-out property <string> file-space-id: "";
     in-out property <[FileSpaceItem]> file-space-rows: [];
     in-out property <[DocTaskItem]> doc-tasks: [];
@@ -325,7 +346,10 @@ export component AppWindow inherits Window {
     callback create-folder(string);
     callback rename-selected(string);
     callback delete-selected();
-    callback set-nas-folder(string);
+    callback add-nas(string, string);
+    callback remove-nas(string);
+    callback set-folder-defaults(string, bool);
+    callback google-sign-out();
     callback archive-version(int, string);
     callback restore-version(int);
     callback go-up();
@@ -751,8 +775,8 @@ export component AppWindow inherits Window {
                         side-list := NavList {
                             width: 100%;
                             height: 404px;
-                            labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "云盘存储", "版本历史", "LADON Ignore"];
-                            glyphs: ["此", "快", "文", "搜", "任", "F", "云", "历", "I"];
+                            labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "设置", "版本历史", "LADON Ignore"];
+                            glyphs: ["此", "快", "文", "搜", "任", "F", "设", "历", "I"];
                             active: root.page == 1 ? 7 : (root.page == 2 ? 0 : root.nav-index);
                             expanded: !root.sidebar-collapsed;
                             history-ok: root.history-available;
@@ -1378,85 +1402,191 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Storage centre: local, Google Drive and NAS locations.
-                if root.page == 0 && root.section == 3 : VerticalLayout {
+                // Settings: Agent API, Google Drive, NAS folders and folder defaults.
+                if root.page == 0 && root.section == 3 : ScrollView {
                     horizontal-stretch: 1;
-                    padding: 16px;
-                    spacing: 12px;
-                    Text { text: "存储中心"; font-size: 18px; font-weight: 600; color: Palette.text; }
-                    Text {
-                        text: "这里显示真实的连接状态。归档在“版本历史”中按版本执行，结果显示在底部状态栏。";
-                        font-size: 12px;
-                        color: Palette.muted;
-                        wrap: word-wrap;
-                    }
-                    HorizontalLayout {
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 16px;
                         spacing: 12px;
-                        StoreCard {
-                            title: "本地工作区";
-                            value: root.workspace-open ? "已打开" : "未打开";
-                            caption: root.workspace-open ? root.workspace-root : "请从“此电脑”双击驱动器打开";
-                        }
-                        StoreCard {
-                            title: "Google Drive";
-                            value: root.google-token-set ? "已设置令牌" : "未设置令牌";
-                            caption: root.google-token-set ? "令牌来自环境变量 LADON_GOOGLE_ACCESS_TOKEN" : "设置环境变量 LADON_GOOGLE_ACCESS_TOKEN 后可归档";
-                        }
-                        StoreCard {
-                            title: "NAS";
-                            value: root.nas-folder == "" ? "未设置" : "已设置";
-                            caption: root.nas-folder == "" ? "请在下方输入一个已存在的文件夹" : root.nas-folder;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
+                        Text { text: "设置"; font-size: 18px; font-weight: 600; color: Palette.text; }
                         Text {
-                            text: "NAS 文件夹";
-                            font-size: 13px;
-                            color: Palette.text;
-                            vertical-alignment: center;
+                            text: "这里显示真实的配置。归档在“版本历史”中按版本执行，结果显示在底部状态栏。";
+                            font-size: 12px;
+                            color: Palette.muted;
+                            wrap: word-wrap;
                         }
+
                         Rectangle {
-                            horizontal-stretch: 1;
-                            height: 34px;
-                            border-radius: 8px;
+                            background: Palette.surface;
+                            border-radius: 10px;
                             border-width: 1px;
                             border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 6px;
+                                Text { text: "Agent API"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text {
+                                    text: "只读列表：这些能力由内核提供，此处无法修改。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                                for api in root.api-list : HorizontalLayout {
+                                    spacing: 10px;
+                                    height: 24px;
+                                    Text { text: api.name; font-size: 13px; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    Text { text: api.status; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                    Text { text: api.approval; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                }
+                                Text { text: "暂无能力。"; visible: root.api-list.length == 0; font-size: 12px; color: Palette.muted; }
+                            }
+                        }
+
+                        Rectangle {
                             background: Palette.surface;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                nas-input := TextInput {
-                                    text: root.nas-folder;
-                                    font-size: 13px;
-                                    color: Palette.text;
-                                    vertical-alignment: center;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "Google Drive"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text {
+                                    text: root.google-signed-in ? "已登录：登录信息已保存在本机。" : "未登录。请在终端运行 ladon google-login 完成授权（浏览器授权最多等待五分钟）。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: root.google-env-token-set ? "环境变量 LADON_GOOGLE_ACCESS_TOKEN 已设置，归档优先使用它。" : "未设置环境变量 LADON_GOOGLE_ACCESS_TOKEN；归档使用上面保存的登录。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    Btn {
+                                        label: "退出登录";
+                                        disabled: !root.google-signed-in || root.busy || root.worker-stopped;
+                                        clicked => { root.google-sign-out(); }
+                                    }
                                 }
                             }
                         }
-                        Btn {
-                            label: "保存";
-                            primary: true;
-                            clicked => { root.set-nas-folder(nas-input.text); }
-                        }
-                    }
-                    Rectangle {
-                        vertical-stretch: 1;
-                        background: Palette.surface;
-                        border-radius: 10px;
-                        border-width: 1px;
-                        border-color: Palette.line;
-                        VerticalLayout {
-                            padding: 14px;
-                            spacing: 6px;
-                            Text { text: "归档位置"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                            Text {
-                                text: root.nas-folder == "" ? "尚未设置 NAS 文件夹；设置后，版本历史中出现“归档到 NAS”按钮。" : "归档到 NAS 写入：" + root.nas-folder;
-                                font-size: 12px;
-                                color: Palette.muted;
-                                wrap: word-wrap;
+
+                        Rectangle {
+                            background: Palette.surface;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "NAS"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text {
+                                    text: "每个 NAS 是一个已存在且可写入的文件夹。“归档到 NAS”和恢复使用第一个 NAS。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                                for nas in root.nas-list : HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 30px;
+                                    Text { text: nas.name; width: 120px; font-size: 13px; color: Palette.text; vertical-alignment: center; overflow: elide; }
+                                    Text { text: nas.root; font-size: 12px; color: Palette.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    Btn {
+                                        small: true;
+                                        label: "移除";
+                                        width: 72px;
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.remove-nas(nas.name); }
+                                    }
+                                }
+                                Text { text: "尚未添加 NAS。"; visible: root.nas-list.length == 0; font-size: 12px; color: Palette.muted; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 34px;
+                                    Rectangle {
+                                        width: 120px;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: Palette.line;
+                                        background: Palette.surface;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            nas-name := TextInput { font-size: 13px; color: Palette.text; vertical-alignment: center; }
+                                        }
+                                    }
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: Palette.line;
+                                        background: Palette.surface;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            nas-path := TextInput { font-size: 13px; color: Palette.text; vertical-alignment: center; }
+                                        }
+                                    }
+                                    Btn {
+                                        label: "添加";
+                                        width: 88px;
+                                        primary: true;
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.add-nas(nas-name.text, nas-path.text); }
+                                    }
+                                }
+                                Text { text: "名称：NAS 的显示名，最多 64 个字符，不能重复。路径：已存在的文件夹的绝对路径。"; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
                             }
-                            Rectangle { vertical-stretch: 1; }
+                        }
+
+                        Rectangle {
+                            background: Palette.surface;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "文件夹常规设置"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Btn {
+                                        label: "仅本地";
+                                        primary: root.folder-archive-mode == "local_only";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.set-folder-defaults("local_only", root.folder-allow-remote); }
+                                    }
+                                    Btn {
+                                        label: "个人应用数据";
+                                        primary: root.folder-archive-mode == "personal_app_data";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.set-folder-defaults("personal_app_data", root.folder-allow-remote); }
+                                    }
+                                    Btn {
+                                        label: "团队云盘文件夹";
+                                        primary: root.folder-archive-mode == "team_drive_folder";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.set-folder-defaults("team_drive_folder", root.folder-allow-remote); }
+                                    }
+                                    Btn {
+                                        label: root.folder-allow-remote ? "允许远程：开" : "允许远程：关";
+                                        primary: root.folder-allow-remote;
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.set-folder-defaults(root.folder-archive-mode, !root.folder-allow-remote); }
+                                    }
+                                }
+                                Text {
+                                    text: "默认值已保存到设置文件；新建工作区时尚未读取它们，目前只作为记录。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                            }
                         }
                     }
                 }
@@ -1876,8 +2006,8 @@ export component AppWindow inherits Window {
             hover-list := NavList {
                 width: 100%;
                 height: 100%;
-                labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "云盘存储", "版本历史", "LADON Ignore"];
-                glyphs: ["此", "快", "文", "搜", "任", "F", "云", "历", "I"];
+                labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "设置", "版本历史", "LADON Ignore"];
+                glyphs: ["此", "快", "文", "搜", "任", "F", "设", "历", "I"];
                 active: root.page == 1 ? 7 : (root.page == 2 ? 0 : root.nav-index);
                 expanded: true;
                 history-ok: root.history-available;

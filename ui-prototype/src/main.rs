@@ -12,12 +12,13 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem } from "ui/app.slint";
-    export { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem }
+    import { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem, NasItem, ApiItem } from "ui/app.slint";
+    export { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem, NasItem, ApiItem }
 }
 
 const BUSY_STATUS: &str = "正在处理，请稍候。";
 const OPENED_STATUS: &str = "已打开工作区";
+const SETTINGS_SAVED_STATUS: &str = "设置已保存。";
 const UNCHANGED_STATUS: &str = "内容与最新版本相同，未新增版本";
 const NO_VERSIONS_NOTE: &str = "该文件还没有版本。";
 /// Status text of an untracked file in `model::browse_rows`.
@@ -50,6 +51,8 @@ struct UiState {
     visible: Vec<usize>,
     /// Index into `versions` of the version whose restore preview is on its way. Set by `request-restore`.
     pending_restore: Option<i32>,
+    /// Set when a settings change is sent, until its reply arrives. A plain load leaves the status bar alone.
+    settings_change: bool,
 }
 
 thread_local! {
@@ -179,11 +182,41 @@ fn wire_callbacks(window: &AppWindow) {
         }
     });
 
-    window.on_set_nas_folder({
+    window.on_add_nas({
         let weak = weak.clone();
-        move |path| {
+        move |name, path| {
             with_window(&weak, |ui| {
-                send_command(ui, app::Command::SetNasFolder { path: path.to_string() });
+                send_settings_change(ui, app::Command::AddNas { name: name.to_string(), path: path.to_string() });
+            });
+        }
+    });
+
+    window.on_remove_nas({
+        let weak = weak.clone();
+        move |name| {
+            with_window(&weak, |ui| {
+                send_settings_change(ui, app::Command::RemoveNas { name: name.to_string() });
+            });
+        }
+    });
+
+    window.on_set_folder_defaults({
+        let weak = weak.clone();
+        move |archive_mode, allow_remote| {
+            with_window(&weak, |ui| {
+                send_settings_change(
+                    ui,
+                    app::Command::SetFolderDefaults { archive_mode: archive_mode.to_string(), allow_remote },
+                );
+            });
+        }
+    });
+
+    window.on_google_sign_out({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                send_settings_change(ui, app::Command::GoogleSignOut);
             });
         }
     });
@@ -411,6 +444,13 @@ fn send_command(ui: &AppWindow, command: app::Command) -> bool {
     sent
 }
 
+/// Sends a command that changes the settings. Its success is shown in the status bar.
+fn send_settings_change(ui: &AppWindow, command: app::Command) {
+    if send_command(ui, command) {
+        UI.with(|state| state.borrow_mut().settings_change = true);
+    }
+}
+
 fn set_status(ui: &AppWindow, text: &str, error: bool) {
     ui.set_status(text.into());
     ui.set_status_error(error);
@@ -424,6 +464,7 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
     // The history reload follows the silent listing, so the first reply after that listing answers it.
     let reload = !silent && UI.with(|state| std::mem::take(&mut state.borrow_mut().history_reload));
     let pending_folder = UI.with(|state| state.borrow_mut().pending_folder.take());
+    let settings_change = UI.with(|state| std::mem::take(&mut state.borrow_mut().settings_change));
     let restore_pending = UI.with(|state| state.borrow_mut().pending_restore.take());
 
     match reply {
@@ -617,9 +658,34 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             refresh_folder(ui);
             reload_history_after_restore(ui, relative_path);
         }
-        app::Reply::Settings { nas_folder, google_token_set } => {
-            ui.set_nas_folder(nas_folder.unwrap_or_default().into());
-            ui.set_google_token_set(google_token_set);
+        app::Reply::Settings(view) => {
+            // The archive and restore buttons use the first NAS root.
+            let first = view.nas.first().map(|row| row.root.clone()).unwrap_or_default();
+            ui.set_nas_folder(first.into());
+            ui.set_google_token_set(view.google_token_set || view.google_signed_in);
+            ui.set_google_env_token_set(view.google_token_set);
+            ui.set_google_signed_in(view.google_signed_in);
+            ui.set_folder_archive_mode(view.archive_mode.into());
+            ui.set_folder_allow_remote(view.allow_remote);
+            let nas: Vec<NasItem> = view
+                .nas
+                .into_iter()
+                .map(|row| NasItem { name: row.name.into(), root: row.root.into() })
+                .collect();
+            ui.set_nas_list(ModelRc::new(VecModel::from(nas)));
+            let api: Vec<ApiItem> = view
+                .api
+                .into_iter()
+                .map(|row| ApiItem {
+                    name: row.name.into(),
+                    status: row.status.into(),
+                    approval: if row.requires_approval { "需要确认".into() } else { "无需确认".into() },
+                })
+                .collect();
+            ui.set_api_list(ModelRc::new(VecModel::from(api)));
+            if settings_change {
+                set_status(ui, SETTINGS_SAVED_STATUS, false);
+            }
         }
         app::Reply::Failed { message, .. } => set_status(ui, &message, true),
         app::Reply::Drives { drives } => {
