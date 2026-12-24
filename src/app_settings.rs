@@ -202,6 +202,8 @@ mod tests {
         assert!(!settings.remove_nas("office"));
     }
 
+    // The refresh token is kept in protected storage, which exists on Windows only.
+    #[cfg(windows)]
     #[test]
     fn google_state_follows_the_stored_token() {
         let dir = tempfile::tempdir().unwrap();

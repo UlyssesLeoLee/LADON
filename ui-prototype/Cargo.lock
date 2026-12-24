@@ -3281,7 +3281,7 @@ dependencies = [
 
 [[package]]
 name = "ladon-explorer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3313,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "ladon-ui-prototype"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "chrono",
