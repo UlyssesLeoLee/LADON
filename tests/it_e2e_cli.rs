@@ -8,10 +8,12 @@ use std::{
     process::{Command, Output},
 };
 
-/// Runs `ladon --root <root> <args>` inside the workspace.
+/// Runs `ladon --root <root> <args>` inside the workspace. The settings folder is an absent one in
+/// the workspace, so the defaults apply and no setting of the machine is read.
 fn ladon(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ladon"))
         .current_dir(root)
+        .env("LADON_SETTINGS_DIR", root.join(".test-settings"))
         .arg("--root")
         .arg(root)
         .args(args)
@@ -112,6 +114,8 @@ fn e2e_restore_shows_a_plan_then_writes_only_when_approved() {
     );
 }
 
+// Other systems have no console check: there every standard handle counts as a console.
+#[cfg(windows)]
 #[test]
 fn e2e_hermes_launch_refuses_without_a_real_console() {
     // `hermes launch` runs an interactive session in a console window. Started with piped
