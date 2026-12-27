@@ -88,6 +88,7 @@ export struct TreeItem {
     name: string,
     depth: int,
     expanded: bool,
+    expandable: bool,
 }
 
 // One checklist row in the document-task view.
@@ -824,7 +825,7 @@ export component AppWindow inherits Window {
                                             spacing: 4px;
                                             Text {
                                                 width: 14px;
-                                                text: node.expanded ? "−" : "+";
+                                                text: !node.expandable ? "" : (node.expanded ? "−" : "+");
                                                 font-size: 13px;
                                                 color: Palette.muted;
                                                 horizontal-alignment: center;
@@ -843,6 +844,7 @@ export component AppWindow inherits Window {
                                             x: 4px + node.depth * 16px;
                                             width: 14px;
                                             height: 100%;
+                                            enabled: node.expandable;
                                             clicked => { root.tree-toggle(index); }
                                         }
                                     }

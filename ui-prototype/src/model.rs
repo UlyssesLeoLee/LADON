@@ -324,6 +324,50 @@ pub fn drive_status_text(initialised: bool) -> &'static str {
     }
 }
 
+/// Root of the Google Drive row on the This PC page and in the folder tree. It is not a
+/// filesystem path: the row is a virtual drive for the signed-in account.
+pub const GOOGLE_DRIVE_ROOT: &str = "google-drive:";
+
+/// True for the Google Drive row. Such a row cannot be opened as a workspace and has no folders
+/// in the tree.
+pub fn is_google_drive_root(path: &str) -> bool {
+    path == GOOGLE_DRIVE_ROOT
+}
+
+/// The Google Drive row, shown while the account is signed in.
+pub fn google_drive_row() -> DriveRow {
+    DriveRow {
+        root: GOOGLE_DRIVE_ROOT.to_string(),
+        label: "Google 云端硬盘".to_string(),
+        initialised: false,
+        total_bytes: None,
+        free_bytes: None,
+    }
+}
+
+/// Status text of a row on the This PC page: the Google Drive row shows that it is connected.
+pub fn drive_row_status(row: &DriveRow) -> &'static str {
+    if is_google_drive_root(&row.root) {
+        "已连接"
+    } else {
+        drive_status_text(row.initialised)
+    }
+}
+
+/// Capacity text of a row on the This PC page. The Google Drive quota is not read here.
+pub fn drive_row_capacity(row: &DriveRow) -> String {
+    if is_google_drive_root(&row.root) {
+        "云端存储".to_string()
+    } else {
+        capacity_text(row.total_bytes, row.free_bytes)
+    }
+}
+
+/// Whether a folder-tree row can be expanded. The Google Drive row has no folders to list.
+pub fn tree_row_expandable(path: &str) -> bool {
+    !is_google_drive_root(path)
+}
+
 /// One visible row of the folder tree in the navigation pane. `path` is the absolute
 /// display path of the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1563,6 +1607,24 @@ mod name_and_capacity_tests {
     fn ut_659_drive_rows_have_no_capacity() {
         let rows = drive_rows(&[('C', true), ('D', false)]);
         assert!(rows.iter().all(|row| row.total_bytes.is_none() && row.free_bytes.is_none()));
+    }
+
+    #[test]
+    fn google_drive_row_is_virtual_and_not_expandable() {
+        let row = google_drive_row();
+        assert!(is_google_drive_root(&row.root));
+        assert_eq!(drive_row_status(&row), "已连接");
+        assert_eq!(drive_row_capacity(&row), "云端存储");
+        assert!(!tree_row_expandable(&row.root));
+
+        let local = drive_rows(&[('C', true)]).remove(0);
+        assert!(!is_google_drive_root(&local.root));
+        assert_eq!(drive_row_status(&local), "已是工作区");
+        assert_eq!(drive_row_capacity(&local), "容量未知");
+        assert!(tree_row_expandable(&local.root));
+
+        assert!(!is_google_drive_root(r"\\?\C:\"));
+        assert!(!is_google_drive_root("google-drive"));
     }
 
     #[test]

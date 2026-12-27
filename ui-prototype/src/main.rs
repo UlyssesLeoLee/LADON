@@ -26,6 +26,8 @@ const NO_VERSIONS_NOTE: &str = "该文件还没有版本。";
 const UNTRACKED_STATUS: &str = "未记录";
 /// Status text shown on the This PC page after the drive list arrives.
 const DRIVES_STATUS: &str = "双击驱动器即可打开；未初始化的驱动器会自动初始化。";
+/// Status text when the Google Drive row is opened or expanded. Browsing Drive is not connected yet.
+const GOOGLE_DRIVE_BROWSE_STATUS: &str = "Google 云端硬盘的文件浏览尚未接入。归档请在历史页使用“归档到 Google Drive”。";
 
 /// State that exists only on the user-interface thread.
 #[derive(Default)]
@@ -129,6 +131,10 @@ fn wire_callbacks(window: &AppWindow) {
         let weak = weak.clone();
         move |path| {
             with_window(&weak, |ui| {
+                if model::is_google_drive_root(&path) {
+                    set_status(ui, GOOGLE_DRIVE_BROWSE_STATUS, false);
+                    return;
+                }
                 send_command(ui, app::Command::OpenDrive { path: path.to_string() });
             });
         }
@@ -491,6 +497,24 @@ fn set_status(ui: &AppWindow, text: &str, error: bool) {
     ui.set_status_error(error);
 }
 
+/// Shows the drive rows on the This PC page and rebuilds the folder tree from them.
+fn apply_drive_rows(ui: &AppWindow, drives: Vec<model::DriveRow>) {
+    let tree = model::drive_tree_rows(&drives);
+    let items: Vec<DriveItem> = drives
+        .iter()
+        .map(|row| DriveItem {
+            path: row.root.as_str().into(),
+            label: row.label.as_str().into(),
+            status_text: model::drive_row_status(row).into(),
+            capacity_text: model::drive_row_capacity(row).into(),
+        })
+        .collect();
+    ui.set_drives(ModelRc::new(VecModel::from(items)));
+    UI.with(|state| state.borrow_mut().tree = tree);
+    set_tree_items(ui);
+    ui.set_drive_selected(-1);
+}
+
 /// Applies the reply to one command on the user-interface thread.
 fn apply_reply(ui: &AppWindow, reply: app::Reply) {
     ui.set_busy(false);
@@ -722,6 +746,8 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             ui.set_api_list(ModelRc::new(VecModel::from(api)));
             if settings_change {
                 set_status(ui, SETTINGS_SAVED_STATUS, false);
+                // The sign-in state decides whether the Google Drive row is listed.
+                queue_command(ui, app::Command::RefreshDrives);
             }
         }
         app::Reply::FolderPolicy { archive_mode, allow_remote, applied } => {
@@ -732,24 +758,13 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
         }
         app::Reply::Failed { message, .. } => set_status(ui, &message, true),
         app::Reply::Drives { drives } => {
-            let tree = model::drive_tree_rows(&drives);
-            let items: Vec<DriveItem> = drives
-                .into_iter()
-                .map(|row| DriveItem {
-                    path: row.root.into(),
-                    label: row.label.into(),
-                    status_text: model::drive_status_text(row.initialised).into(),
-                    capacity_text: model::capacity_text(row.total_bytes, row.free_bytes).into(),
-                })
-                .collect();
-            ui.set_drives(ModelRc::new(VecModel::from(items)));
-            UI.with(|state| state.borrow_mut().tree = tree);
-            set_tree_items(ui);
-            ui.set_drive_selected(-1);
+            apply_drive_rows(ui, drives);
             ui.set_page(2);
             set_status(ui, DRIVES_STATUS, false);
             send_command(ui, app::Command::LoadSettings);
         }
+        // A refresh after sign-in or sign-out keeps the page the user is on.
+        app::Reply::DriveRows { drives } => apply_drive_rows(ui, drives),
         app::Reply::Subfolders { path, names } => {
             let changed = UI.with(|state| {
                 let mut state = state.borrow_mut();
@@ -812,6 +827,7 @@ fn set_tree_items(ui: &AppWindow) {
                 path: row.path.as_str().into(),
                 depth: i32::try_from(row.depth).unwrap_or(i32::MAX),
                 expanded: row.expanded,
+                expandable: model::tree_row_expandable(&row.path),
             })
             .collect()
     });
@@ -826,6 +842,9 @@ fn tree_toggle(ui: &AppWindow, index: i32) {
     let to_list = UI.with(|state| {
         let mut state = state.borrow_mut();
         let row = state.tree.get(index).cloned()?;
+        if !model::tree_row_expandable(&row.path) {
+            return None;
+        }
         if row.expanded {
             model::tree_collapse(&mut state.tree, index);
             None
@@ -850,6 +869,10 @@ fn tree_open(ui: &AppWindow, index: i32) {
     let Some(row) = row else {
         return;
     };
+    if model::is_google_drive_root(&row.path) {
+        set_status(ui, GOOGLE_DRIVE_BROWSE_STATUS, false);
+        return;
+    }
     let Some(root) = model::drive_root_of(&row.path) else {
         return;
     };

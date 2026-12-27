@@ -1295,6 +1295,8 @@ async fn it_646_list_drives() {
         Reply::Drives { drives } => drives,
         other => panic!("expected Drives, got {other:?}"),
     };
+    // The Google Drive row is virtual and is listed only while signed in; these checks are about drive letters.
+    let drives: Vec<_> = drives.into_iter().filter(|row| !model::is_google_drive_root(&row.root)).collect();
     assert!(!drives.is_empty());
     for row in &drives {
         assert!(row.root.ends_with(":\\"), "root {} must end with :\\", row.root);

@@ -125,6 +125,8 @@ pub enum Command {
     LoadHistory { relative_path: String },
     LoadDiff { older_version_id: String, newer_version_id: String },
     ListDrives,
+    /// Lists the drive rows again without changing the page. Used after a Google sign-in or sign-out.
+    RefreshDrives,
     /// Opens a drive root as the workspace, initialising it first when it holds no database.
     OpenDrive { path: String },
     /// Lists the folders directly under one absolute directory path.
@@ -251,6 +253,8 @@ pub enum Reply {
     Diff { older_version_id: String, newer_version_id: String, diff: model::DiffResult },
     DiffUnavailable { older_version_id: String, newer_version_id: String, reason: DiffBlock },
     Drives { drives: Vec<model::DriveRow> },
+    /// The reply to `RefreshDrives`: the same rows as `Drives`, without the page change.
+    DriveRows { drives: Vec<model::DriveRow> },
     /// The reply to `ListSubfolders`: the request path as given and the folder names, sorted by
     /// their lowercased text.
     Subfolders { path: String, names: Vec<String> },
@@ -373,6 +377,7 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
             load_diff(state, &older_version_id, &newer_version_id).await
         }
         Command::ListDrives => list_drives(),
+        Command::RefreshDrives => Reply::DriveRows { drives: drive_rows_now() },
         Command::OpenDrive { path } => open_drive(state, &path).await,
         Command::ListSubfolders { path } => list_subfolders(&path),
         Command::OpenFile { relative_path } => open_file(state, &relative_path),
@@ -949,6 +954,12 @@ fn list_subfolders(path: &str) -> Reply {
 /// an initialised workspace. Writes nothing and never fails; a drive that is not
 /// present is left out.
 fn list_drives() -> Reply {
+    Reply::Drives { drives: drive_rows_now() }
+}
+
+/// The rows of the This PC page: the drive letters present on this machine, then the Google Drive
+/// row while the account is signed in. The Google row is virtual and has no capacity to read.
+fn drive_rows_now() -> Vec<model::DriveRow> {
     let mut pairs = Vec::new();
     for letter in 'A'..='Z' {
         let root_text = format!("{letter}:\\");
@@ -964,7 +975,10 @@ fn list_drives() -> Reply {
             row.free_bytes = Some(free);
         }
     }
-    Reply::Drives { drives }
+    if google_connected() {
+        drives.push(model::google_drive_row());
+    }
+    drives
 }
 
 /// True when `root` holds the metadata database as a regular file that is neither a
@@ -2155,6 +2169,7 @@ mod google_connection_tests {
         std::env::set_var("LADON_SETTINGS_DIR", settings.path());
         std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
         assert!(!google_connected());
+        assert!(!has_google_row(), "the Google Drive row is absent before sign-in");
         match provider_for(&ArchiveTarget::GoogleDrive, None) {
             Err(Reply::Failed { message, .. }) => assert_eq!(message, MSG_TOKEN_MISSING),
             _ => panic!("expected the not-connected message"),
@@ -2162,13 +2177,23 @@ mod google_connection_tests {
 
         ladon_explorer::google_oauth::save_refresh_token(settings.path(), "refresh-value-for-test").unwrap();
         assert!(google_connected(), "a saved sign-in counts as connected");
+        assert!(has_google_row(), "a saved sign-in shows the Google Drive row");
         std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
         assert!(provider_for(&ArchiveTarget::GoogleDrive, None).is_ok(), "a saved sign-in needs no client ID: it renews through the login agent");
 
         std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "token-value-for-test");
         assert!(google_connected());
         assert!(provider_for(&ArchiveTarget::GoogleDrive, None).is_ok(), "the environment token needs no client ID");
+        assert!(has_google_row(), "the environment token shows the Google Drive row too");
         std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
+
+        ladon_explorer::google_oauth::delete_refresh_token(settings.path()).unwrap();
+        assert!(!google_connected());
+        assert!(!has_google_row(), "signing out removes the Google Drive row");
         std::env::remove_var("LADON_SETTINGS_DIR");
+    }
+
+    fn has_google_row() -> bool {
+        drive_rows_now().iter().any(|row| model::is_google_drive_root(&row.root))
     }
 }
