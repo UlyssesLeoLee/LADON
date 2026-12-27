@@ -184,20 +184,23 @@ fn tc809_provider_token_source() {
 
 #[cfg(windows)]
 #[test]
-fn tc809_stored_sign_in_needs_client_id() {
+fn tc809_stored_sign_in_renews_through_the_login_agent() {
     let _guard = lock_env();
     let dir = tempfile::tempdir().unwrap();
     std::env::set_var("LADON_SETTINGS_DIR", dir.path());
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
     std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
+    std::env::remove_var("LADON_LOGIN_AGENT_URL");
     google_oauth::save_refresh_token(dir.path(), "stored-refresh-for-test").unwrap();
 
-    let without_client = provider_from_env("google_drive", None).err().unwrap();
-    assert_eq!(without_client.to_string(), "Google Drive is not connected");
-
-    std::env::set_var("LADON_GOOGLE_CLIENT_ID", "id.apps");
+    // Renewal goes through the login agent, which holds the client secret, so the device needs no client ID.
     assert!(provider_from_env("google_drive", None).is_ok());
 
-    std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
+    // An address that is neither https nor loopback is refused before any request is sent.
+    std::env::set_var("LADON_LOGIN_AGENT_URL", "http://example.com");
+    let refused = provider_from_env("google_drive", None).err().unwrap();
+    assert_eq!(refused.to_string(), "Google Drive is not connected");
+
+    std::env::remove_var("LADON_LOGIN_AGENT_URL");
     std::env::remove_var("LADON_SETTINGS_DIR");
 }

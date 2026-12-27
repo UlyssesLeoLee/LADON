@@ -15,9 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use chrono::{FixedOffset, Local};
 use ladon_explorer::app_settings::{self, AppSettings};
 use ladon_explorer::engine::Engine;
-use ladon_explorer::google_oauth::OAuthClient;
 use ladon_explorer::storage_rules::ArchiveMode;
-use ladon_explorer::{folder_policy, policy, shell, tagging};
+use ladon_explorer::{folder_policy, google_agent, google_oauth, policy, shell, tagging};
 
 use crate::model;
 use ladon_explorer::app_settings::FolderDefaults;
@@ -69,9 +68,8 @@ pub const MSG_NAS_FOLDER_INVALID: &str = "请输入一个已存在的 NAS 文件
 pub const MSG_SETTINGS_FAILED: &str = "无法保存设置，请检查 LADON 设置文件夹的写入权限。";
 pub const MSG_ARCHIVE_KEY_MISSING: &str = "未设置归档密钥（环境变量 LADON_ARCHIVE_KEY_HEX）。";
 pub const MSG_TOKEN_MISSING: &str =
-    "尚未连接 Google Drive：请在终端运行 ladon google-login，或设置环境变量 LADON_GOOGLE_ACCESS_TOKEN。";
-pub const MSG_GOOGLE_CLIENT_MISSING: &str =
-    "已保存 Google 登录，但未设置环境变量 LADON_GOOGLE_CLIENT_ID，无法使用该登录。设置后请重新启动 LADON。";
+    "尚未连接 Google Drive：请在“设置”页登录 Google 账户，或设置环境变量 LADON_GOOGLE_ACCESS_TOKEN。";
+pub const MSG_SIGN_IN_FAILED: &str = "Google 登录未完成。请重试；需要详细原因时，可在终端运行 ladon google-login。";
 pub const MSG_ARCHIVE_REFUSED: &str = "该内容被标记为敏感，不能发送到外部位置。";
 pub const MSG_ARCHIVE_POLICY_REFUSED: &str =
     "该工作区的归档策略不允许发送到外部位置。可在“设置 → 文件夹常规设置”中修改并应用到当前工作区。";
@@ -151,6 +149,8 @@ pub enum Command {
     LoadFolderPolicy,
     /// Replaces the archive policy of the open workspace with the saved folder defaults.
     ApplyFolderDefaults,
+    /// Signs in to Google Drive through the login agent: the browser opens the Google page and the sign-in is stored.
+    GoogleSignIn,
     /// Removes the stored Google Drive sign-in.
     GoogleSignOut,
     /// Archives one version to a target.
@@ -401,6 +401,7 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         Command::GoogleSignOut => in_settings_dir(|dir| {
             finish(dir, app_settings::google_sign_out(dir).and_then(|()| load_with_migration(dir)))
         }),
+        Command::GoogleSignIn => google_sign_in().await,
         Command::ArchiveVersion { version_id, target } => archive_version(state, &version_id, &target).await,
         Command::RestoreVersion { version_id, target } => restore_version(state, &version_id, target.as_ref()).await,
         Command::GetRestorePlan { version_id } => get_restore_plan(state, &version_id).await,
@@ -1337,6 +1338,42 @@ fn settings_view(dir: &Path, settings: &AppSettings) -> anyhow::Result<SettingsV
     })
 }
 
+/// Time the browser has to finish the Google sign-in.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(300);
+
+/// Signs in through the login agent and stores the refresh token in the settings folder. The browser opens the
+/// Google page. The reply comes when the sign-in completes, fails or times out. The messages stay fixed: they never
+/// carry provider text or tokens.
+async fn google_sign_in() -> Reply {
+    let Some(dir) = settings_dir() else {
+        return failed(FailKind::Kernel, MSG_SETTINGS_FAILED);
+    };
+    let Ok(base) = google_agent::agent_base_url() else {
+        return failed(FailKind::Kernel, MSG_SIGN_IN_FAILED);
+    };
+    let appdata = google_oauth::appdata_mode_from_env();
+    match google_agent::login(&base, appdata, SIGN_IN_WAIT, open_sign_in_page).await {
+        Ok(refresh_token) => match google_oauth::save_refresh_token(&dir, &refresh_token) {
+            Ok(()) => finish(&dir, load_with_migration(&dir)),
+            Err(_) => failed(FailKind::Kernel, MSG_SETTINGS_FAILED),
+        },
+        Err(_) => failed(FailKind::Kernel, MSG_SIGN_IN_FAILED),
+    }
+}
+
+/// Opens the Google sign-in page in the default browser. The address is never shown.
+fn open_sign_in_page(url: &str) {
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("rundll32.exe")
+            .arg("url.dll,FileProtocolHandler")
+            .arg(url)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = url;
+}
+
 /// Turns the outcome of a settings action into the reply. A broken settings file is shown with its own message.
 fn finish(dir: &Path, settings: anyhow::Result<AppSettings>) -> Reply {
     match settings.and_then(|settings| settings_view(dir, &settings)) {
@@ -1409,10 +1446,6 @@ fn provider_for(target: &ArchiveTarget, policy: Option<&FolderDefaults>) -> Resu
         ArchiveTarget::GoogleDrive => {
             if !google_connected() {
                 return Err(failed(FailKind::Kernel, MSG_TOKEN_MISSING));
-            }
-            // The kernel uses the environment token first, then the saved sign-in, which needs the client ID.
-            if !google_env_token_set() && OAuthClient::from_env().is_err() {
-                return Err(failed(FailKind::Kernel, MSG_GOOGLE_CLIENT_MISSING));
             }
             provider_for_policy("google_drive", None, policy).map_err(|err| {
                 let missing = err.to_string() == TEAM_FOLDER_MISSING;
@@ -2130,13 +2163,7 @@ mod google_connection_tests {
         ladon_explorer::google_oauth::save_refresh_token(settings.path(), "refresh-value-for-test").unwrap();
         assert!(google_connected(), "a saved sign-in counts as connected");
         std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
-        match provider_for(&ArchiveTarget::GoogleDrive, None) {
-            Err(Reply::Failed { message, .. }) => assert_eq!(message, MSG_GOOGLE_CLIENT_MISSING),
-            _ => panic!("expected the missing client ID message"),
-        }
-        std::env::set_var("LADON_GOOGLE_CLIENT_ID", "client-id-for-test");
-        assert!(provider_for(&ArchiveTarget::GoogleDrive, None).is_ok(), "a saved sign-in and a client ID are enough");
-        std::env::remove_var("LADON_GOOGLE_CLIENT_ID");
+        assert!(provider_for(&ArchiveTarget::GoogleDrive, None).is_ok(), "a saved sign-in needs no client ID: it renews through the login agent");
 
         std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "token-value-for-test");
         assert!(google_connected());

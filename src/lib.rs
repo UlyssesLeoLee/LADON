@@ -9,6 +9,7 @@ pub mod nema;
 pub mod policy;
 pub mod provider;
 pub mod google_oauth;
+pub mod google_agent;
 pub mod search;
 pub mod store;
 pub mod tagging;

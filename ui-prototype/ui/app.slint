@@ -311,6 +311,8 @@ export component AppWindow inherits Window {
     in-out property <bool> google-token-set: false;
     in-out property <bool> google-env-token-set: false;
     in-out property <bool> google-signed-in: false;
+    // Whether the Agent API card shows its capability list and legend.
+    in-out property <bool> agent-api-open: false;
     in-out property <[NasItem]> nas-list: [];
     in-out property <string> folder-archive-mode: "local_only";
     in-out property <bool> folder-allow-remote: false;
@@ -352,6 +354,7 @@ export component AppWindow inherits Window {
     callback remove-nas(string);
     callback set-folder-defaults(string, bool);
     callback apply-folder-defaults();
+    callback google-sign-in();
     callback google-sign-out();
     callback archive-version(int, string);
     callback restore-version(int);
@@ -1428,21 +1431,38 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 spacing: 6px;
-                                Text { text: "Agent API"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                                Text {
-                                    text: "只读列表：这些能力由内核提供，此处无法修改。";
-                                    font-size: 12px;
-                                    color: Palette.muted;
-                                    wrap: word-wrap;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Agent API"; font-size: 14px; font-weight: 600; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Btn {
+                                        small: true;
+                                        label: root.agent-api-open ? "收起" : "展开";
+                                        clicked => { root.agent-api-open = !root.agent-api-open; }
+                                    }
                                 }
-                                for api in root.api-list : HorizontalLayout {
-                                    spacing: 10px;
-                                    height: 24px;
-                                    Text { text: api.name; font-size: 13px; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                    Text { text: api.status; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
-                                    Text { text: api.approval; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                if root.agent-api-open : VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Agent API 是给本机 AI 代理使用的文件夹服务，通过命令行或将来的 MCP 调用，不开放网络端口。下面的列表只读，无法在此修改。";
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "状态说明：“已实现”和“命令行可用”可以通过命令行调用；“库内可用”表示有接口但尚未暴露给命令行或 MCP；“未暴露”表示没有入口；“规划中”表示仅有设计。标为“需要确认”的能力，执行前须经你同意。";
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    for api in root.api-list : HorizontalLayout {
+                                        spacing: 10px;
+                                        height: 24px;
+                                        Text { text: api.name; font-size: 13px; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                        Text { text: api.status; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                        Text { text: api.approval; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                    }
+                                    Text { text: "暂无能力。"; visible: root.api-list.length == 0; font-size: 12px; color: Palette.muted; }
                                 }
-                                Text { text: "暂无能力。"; visible: root.api-list.length == 0; font-size: 12px; color: Palette.muted; }
                             }
                         }
 
@@ -1456,7 +1476,7 @@ export component AppWindow inherits Window {
                                 spacing: 8px;
                                 Text { text: "Google Drive"; font-size: 14px; font-weight: 600; color: Palette.text; }
                                 Text {
-                                    text: root.google-signed-in ? "已登录：登录信息已保存在本机。" : "未登录。请在终端运行 ladon google-login 完成授权（浏览器授权最多等待五分钟）。";
+                                    text: root.google-signed-in ? "已登录：登录信息已保存在本机。" : "未登录。点击“登录 Google 账户”，在浏览器中完成授权（最多等待五分钟）。";
                                     font-size: 12px;
                                     color: Palette.muted;
                                     wrap: word-wrap;
@@ -1469,9 +1489,15 @@ export component AppWindow inherits Window {
                                 }
                                 HorizontalLayout {
                                     alignment: start;
-                                    Btn {
+                                    spacing: 8px;
+                                    if !root.google-signed-in : Btn {
+                                        label: "登录 Google 账户";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.google-sign-in(); }
+                                    }
+                                    if root.google-signed-in : Btn {
                                         label: "退出登录";
-                                        disabled: !root.google-signed-in || root.busy || root.worker-stopped;
+                                        disabled: root.busy || root.worker-stopped;
                                         clicked => { root.google-sign-out(); }
                                     }
                                 }

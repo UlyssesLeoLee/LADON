@@ -736,12 +736,6 @@ status: 1
 stdout:
 (empty)
 stderr:
-Error: LADON_GOOGLE_CLIENT_ID is not set
-$ ladon google-login
-status: 1
-stdout:
-(empty)
-stderr:
 Error: no settings folder: set LOCALAPPDATA or LADON_SETTINGS_DIR
 $ ladon google-logout
 status: 0
@@ -899,11 +893,7 @@ fn legacy_google_offline_and_watch_start() {
     let settings_text = settings.path().to_string_lossy().into_owned();
     let mut t = Transcript::new(root);
     t.run(&["init"]);
-    t.run_with_env(
-        &["google-login"],
-        &[("LADON_SETTINGS_DIR", settings_text.as_str())],
-        &[],
-    );
+    // A sign-in needs the login agent and a browser, so this offline test only covers the failure before it starts.
     t.run_with_env(&["google-login"], &[], &["LOCALAPPDATA"]);
     t.run_with_env(
         &["google-logout"],

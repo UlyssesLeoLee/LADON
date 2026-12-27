@@ -15,7 +15,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-$Version = '0.0.4'
+# The version comes from the VERSION file that Build-Package.ps1 writes into the package.
+$versionFile = Join-Path $PayloadDir 'VERSION'
+$Version = if (Test-Path -LiteralPath $versionFile) { (Get-Content -LiteralPath $versionFile -TotalCount 1).Trim() } else { 'unknown' }
 $AppName = 'LADON'
 
 . (Join-Path $PSScriptRoot 'LADON-Common.ps1')
@@ -61,7 +63,7 @@ function Install-Ladon([hashtable]$Opt, [scriptblock]$Log) {
   $sampleNow = $false
   try {
   $copy = @(
-    @('ladon.exe', 'ladon.exe'), @('LADON_Explorer.ico', 'LADON_Explorer.ico'), @('LICENSE', 'LICENSE'),
+    @('ladon.exe', 'ladon.exe'), @('ladon-gui.exe', 'ladon-gui.exe'), @('LADON_Explorer.ico', 'LADON_Explorer.ico'), @('LICENSE', 'LICENSE'),
     @('default.yaml', 'config\default.yaml'), @('LADONignore.example', 'config\examples\.LADONignore'),
     @('README_TRIAL.txt', 'README_TRIAL.txt'), @('QUICKSTART.txt', 'QUICKSTART.txt'),
     @('LADON-Shell.ps1', 'LADON-Shell.ps1'), @('LADON-Common.ps1', 'LADON-Common.ps1'), @('Uninstall-LADON.ps1', 'Uninstall-LADON.ps1'))
@@ -109,7 +111,14 @@ function Install-Ladon([hashtable]$Opt, [scriptblock]$Log) {
     New-Shortcut $l1 "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" "-NoExit -NoLogo -ExecutionPolicy Bypass -File `"$shell`"" $workDir $ico 'LADON 命令行（ladon 已加入本窗口 PATH）'
     $l2 = Join-Path $folder '卸载 LADON.lnk'
     New-Shortcut $l2 "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $dir 'Uninstall-LADON.ps1')`"" $dir $ico '卸载 LADON'
-    $manifest.shortcuts = @($l1, $l2)
+    $guiLinks = @()
+    $guiExe = Join-Path $dir 'ladon-gui.exe'
+    if (Test-Path -LiteralPath $guiExe) {
+      $lg = Join-Path $folder 'LADON.lnk'
+      New-Shortcut $lg $guiExe '' $dir $ico 'LADON 图形界面'
+      $guiLinks = @($lg)
+    }
+    $manifest.shortcuts = @($guiLinks) + @($l1, $l2)
     & $Log "已创建开始菜单项：$folder"
   }
   if ($Opt.Register) {
@@ -303,7 +312,7 @@ if ($ScreenshotDir) {
   $form.Show()
   for ($i = 0; $i -lt 4; $i++) {
     Show-Page $i
-    if ($i -eq 2) { $logBox.Text = "安装目录：示例`r`n  复制 ladon.exe`r`n自检通过：ladon 0.0.4" }
+    if ($i -eq 2) { $logBox.Text = "安装目录：示例`r`n  复制 ladon.exe`r`n自检通过：ladon $Version" }
     if ($i -eq 3) { $lblDone.Text = "安装完成。`r`n`r`n程序位置：示例`r`n已加入用户 PATH。`r`n示例工作区：示例（内有 QUICKSTART.txt）`r`n`r`n卸载：开始菜单「卸载 LADON」。"; $cbOpen.Visible = $true }
     [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 300; [System.Windows.Forms.Application]::DoEvents()
     $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)

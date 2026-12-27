@@ -6,7 +6,7 @@ use crate::{
     doctask_cli::{self, DocArgs},
     doctask_mcp,
     engine::{normalise_relative, Engine},
-    google_oauth,
+    google_agent, google_oauth,
     hermes,
     model::FileRecord,
     nema,
@@ -319,8 +319,8 @@ impl Host for SystemHost {
         on_url: &F,
         timeout: Duration,
     ) -> Result<String> {
-        let client = google_oauth::OAuthClient::from_env()?;
-        google_oauth::login(&client, |url: &str| on_url(url), timeout).await
+        let base = google_agent::agent_base_url()?;
+        google_agent::login(&base, google_oauth::appdata_mode_from_env(), timeout, |url: &str| on_url(url)).await
     }
 
     fn save_refresh_token(&self, settings_dir: &Path, refresh_token: &str) -> Result<()> {

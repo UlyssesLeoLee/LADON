@@ -1,6 +1,6 @@
 # LADON Explorer Change Log
 
-## 0.4.0 — 2026-12-24
+## 0.4.0 — 2026-12-27
 
 ### 升级须知
 
@@ -12,7 +12,14 @@
 - 新增设置页，取代原来的存储页：Agent API 能力列表（只读）、Google Drive 登录状态、NAS 文件夹、文件夹常规设置。旧的 `nas-folder.txt` 会自动导入一次。
 - 文件夹默认值生效：新建工作区（图形界面打开驱动器、`ladon init`）时，设置页的“文件夹常规设置”被复制到 `.ladon/folder_policy.json`，归档与备份队列上传按它放行或拒绝。
 - Google Drive 位置随归档方式确定：“个人应用数据”写入 appDataFolder；“团队云盘文件夹”写入 `LADON_GOOGLE_FOLDER_ID` 指定的文件夹，未设置时拒绝。
-- 图形界面归档到 Google Drive 时可使用 `ladon google-login` 保存的登录，不再只依赖环境变量中的令牌；缺少客户端 ID 时会明确提示。
+- 图形界面归档到 Google Drive 时可使用 `ladon google-login` 保存的登录，不再只依赖环境变量中的令牌。
+
+### Google Drive 登录（登录代理）
+
+- `ladon google-login` 与设置页的“登录 Google 账户”改为通过登录代理（默认 `https://ladon-login-agent.vercel.app`）完成授权。Web 应用客户端的密钥只保存在代理服务端，设备上不再需要。
+- 设备用临时密钥接收加密后的刷新令牌，只保存在本机（DPAPI）。访问令牌通过代理续期，代理不保存任何令牌。
+- 已保存的登录不再需要 `LADON_GOOGLE_CLIENT_ID`。`LADON_LOGIN_AGENT_URL` 可替换代理地址，仅接受 https 或本机回环地址。
+- 设置页的 Agent API 默认折叠，附带各状态的说明。
 
 ### 图形界面与 Hermes
 
@@ -23,6 +30,7 @@
 
 ### 修复与测试
 
+- 安装向导此前不会安装 `ladon-gui.exe`，也没有图形界面的开始菜单项；现在两者都会安装，卸载时一并移除。安装包版本取自 `VERSION` 文件，不再写死为旧版本号。
 - 文件发现（实验性，默认构建不含）：长度不同的向量相似度为 0，此前可能误报为 1。
 - 新增文件发现的公式测试与命令行端到端测试，以及设置、归档策略的集成测试。
 - 未验证：真实 Google Drive 账户的归档、真实 NAS、同意披露之后的 Hermes 会话；手工系统测试（ST）与用户验收测试（UAT）未执行。本版本为试用构建。

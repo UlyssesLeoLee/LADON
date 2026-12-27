@@ -368,7 +368,7 @@ async fn login_at(
 
 /// Accepts connections until the callback arrives or the deadline passes. A request line `GET /?...` that carries the
 /// expected state is answered with the fixed page and returned; any other connection gets a 404 and is ignored.
-fn accept_callback(listener: TcpListener, timeout: Duration, expected_state: &str) -> Option<String> {
+pub(crate) fn accept_callback(listener: TcpListener, timeout: Duration, expected_state: &str) -> Option<String> {
     let deadline = Instant::now() + timeout;
     listener.set_nonblocking(true).ok()?;
     let marker = format!("state={expected_state}");

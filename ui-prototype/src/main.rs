@@ -19,6 +19,7 @@ slint::slint! {
 const BUSY_STATUS: &str = "正在处理，请稍候。";
 const OPENED_STATUS: &str = "已打开工作区";
 const SETTINGS_SAVED_STATUS: &str = "设置已保存。";
+const SIGN_IN_WAITING_STATUS: &str = "已打开浏览器，请在浏览器中完成 Google 授权（最多等待五分钟）。";
 const UNCHANGED_STATUS: &str = "内容与最新版本相同，未新增版本";
 const NO_VERSIONS_NOTE: &str = "该文件还没有版本。";
 /// Status text of an untracked file in `model::browse_rows`.
@@ -217,6 +218,19 @@ fn wire_callbacks(window: &AppWindow) {
         move || {
             with_window(&weak, |ui| {
                 send_command(ui, app::Command::ApplyFolderDefaults);
+            });
+        }
+    });
+
+    window.on_google_sign_in({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                let idle = !ui.get_busy() && !ui.get_worker_stopped();
+                send_settings_change(ui, app::Command::GoogleSignIn);
+                if idle && ui.get_busy() {
+                    set_status(ui, SIGN_IN_WAITING_STATUS, false);
+                }
             });
         }
     });
@@ -451,6 +465,18 @@ fn send_command(ui: &AppWindow, command: app::Command) -> bool {
         ui.set_worker_stopped(true);
     }
     sent
+}
+
+/// Chinese label of an Agent API capability status, as the settings page shows it.
+fn api_status_label(status: &str) -> &'static str {
+    match status {
+        "implemented" => "已实现",
+        "cli-implemented" => "命令行可用",
+        "library" => "库内可用",
+        "not_exposed" => "未暴露",
+        "design-only" => "规划中",
+        _ => "未知",
+    }
 }
 
 /// Sends a command that changes the settings. Its success is shown in the status bar.
@@ -689,7 +715,7 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
                 .into_iter()
                 .map(|row| ApiItem {
                     name: row.name.into(),
-                    status: row.status.into(),
+                    status: api_status_label(&row.status).into(),
                     approval: if row.requires_approval { "需要确认".into() } else { "无需确认".into() },
                 })
                 .collect();

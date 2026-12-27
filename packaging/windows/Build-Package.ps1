@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Binary,
   [string]$GuiBinary = '',
   [string]$OutDir = 'E:\LADON-dist',
-  [string]$Version = '0.0.4'
+  [string]$Version = '0.4.0'
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -81,6 +81,8 @@ foreach ($m in $map) {
   if (-not (Test-Path -LiteralPath $m[0])) { throw "缺少文件：$($m[0])" }
   Copy-Item -LiteralPath $m[0] -Destination (Join-Path $stage $m[1]) -Force
 }
+# The installer reads its version from this file, so the wizard and the uninstall entry show the built version.
+Set-Content -LiteralPath (Join-Path $stage 'VERSION') -Value $Version -Encoding ASCII
 $sums = Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object {
   '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
 }

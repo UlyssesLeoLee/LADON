@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde_json::json;
 use std::{path::{Path,PathBuf},fs,sync::Mutex,time::{Duration,Instant}};
 use crate::crypto::is_digest;
-use crate::google_oauth;
+use crate::{google_agent, google_oauth};
 use crate::app_settings::FolderDefaults;
 use crate::storage_rules::ArchiveMode;
 
@@ -87,7 +87,7 @@ impl StorageProvider for NasProvider {
 
 /// Where a Drive request gets its bearer token. A sign-in caches the refreshed access token until shortly before it
 /// expires, or until Drive answers 401.
-enum TokenSource { Fixed(String), SignIn { client:google_oauth::OAuthClient, refresh_token:String, cache:Mutex<TokenCache> } }
+enum TokenSource { Fixed(String), SignIn { agent:String, refresh_token:String, cache:Mutex<TokenCache> } }
 
 /// A cached access token is dropped this long before Google says it expires.
 const TOKEN_EXPIRY_MARGIN:Duration=Duration::from_secs(60);
@@ -115,11 +115,11 @@ impl GoogleDriveProvider {
         if access_token.trim().is_empty(){bail!("OAuth access token required");}
         Self::with_source(TokenSource::Fixed(access_token),folder_id)
     }
-    /// Uses a stored sign-in. The client ID comes from the environment; no request is sent here.
+    /// Uses a stored sign-in. Access tokens are renewed through the login agent; no request is sent here.
     pub fn from_sign_in(refresh_token:String,folder_id:Option<String>)->Result<Self>{
         if refresh_token.trim().is_empty(){bail!("stored sign-in is unreadable");}
-        let client=google_oauth::OAuthClient::from_env()?;
-        Self::with_source(TokenSource::SignIn{client,refresh_token,cache:Mutex::new(TokenCache::default())},folder_id)
+        let agent=google_agent::agent_base_url()?;
+        Self::with_source(TokenSource::SignIn{agent,refresh_token,cache:Mutex::new(TokenCache::default())},folder_id)
     }
     fn with_source(token_source:TokenSource,folder_id:Option<String>)->Result<Self>{
         Ok(Self{folder_id,use_appdata:false,token_source,
@@ -131,10 +131,10 @@ impl GoogleDriveProvider {
     async fn bearer(&self)->Result<String>{
         match &self.token_source {
             TokenSource::Fixed(token)=>Ok(token.clone()),
-            TokenSource::SignIn{client,refresh_token,cache}=>{
+            TokenSource::SignIn{agent,refresh_token,cache}=>{
                 let cached=lock_cache(cache).get(Instant::now());
                 if let Some(token)=cached {return Ok(token);}
-                let tokens=google_oauth::refresh_tokens(client,refresh_token).await?;
+                let tokens=google_agent::refresh(agent,refresh_token).await?;
                 google_oauth::check_granted_scope(tokens.scope.as_deref(),google_oauth::required_scope(self.use_appdata))?;
                 lock_cache(cache).store(tokens.access_token.clone(),tokens.expires_in,Instant::now());
                 Ok(tokens.access_token)
