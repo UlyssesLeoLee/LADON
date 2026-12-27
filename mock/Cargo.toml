@@ -3,6 +3,8 @@ resolver = "2"
 
 members = [
     "mock-google",
+    "mock-ai",
+    "mock-control-plane",
 ]
 
 [profile.release]

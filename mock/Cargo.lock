@@ -597,6 +597,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mock-ai"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "mock-control-plane"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "mock-google"
 version = "0.1.0"
 dependencies = [
