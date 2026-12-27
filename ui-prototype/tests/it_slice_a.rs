@@ -160,7 +160,7 @@ async fn it_620_init_open_and_needs_init() {
     let second_dir = tempfile::tempdir().unwrap();
     let root = canonical(ws_dir.path());
     let second = canonical(second_dir.path());
-    let mut state = State::new();
+    let mut state = test_state();
 
     match run_init(&mut state, &root).await {
         Reply::Opened { root: shown } => {
@@ -186,7 +186,7 @@ async fn it_620_init_open_and_needs_init() {
 async fn it_621_init_requires_confirmation() {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical(dir.path());
-    let mut state = State::new();
+    let mut state = test_state();
 
     let refused = app::handle(
         &mut state,
@@ -215,7 +215,7 @@ async fn it_622_commands_require_workspace() {
     let dir = tempfile::tempdir().unwrap();
     let root = canonical(dir.path());
     fs::write(root.join("notes.md"), "text\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
 
     assert_failed(
         run_list(&mut state, "").await,
@@ -247,7 +247,7 @@ async fn it_623_root_candidate_refusals() {
     let root = canonical(base.path());
     fs::write(root.join("notes.md"), "text\n").unwrap();
     fs::create_dir_all(root.join("sub")).unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     let base_arg = arg(&root);
 
     let relative = Command::Open { path: "relative/dir".to_string() };
@@ -316,7 +316,7 @@ async fn it_623_root_candidate_refusals() {
     #[cfg(windows)]
     {
         let drive_text = format!("{}\\", &base_arg[..2]);
-        let mut drive_state = State::new();
+        let mut drive_state = test_state();
         let drive_root = Command::Open { path: drive_text.clone() };
         match app::handle(&mut drive_state, drive_root).await {
             Reply::NeedsInit { path } => assert_eq!(path, drive_text),
@@ -339,7 +339,7 @@ async fn it_624_root_candidate_links_refused() {
         fs::create_dir_all(real.join("ws")).unwrap();
         make_junction(&base_root.join("alias"), &real);
         let through_alias = base_root.join("alias").join("ws");
-        let mut state = State::new();
+        let mut state = test_state();
         assert_failed(
             run_open(&mut state, &through_alias).await,
             FailKind::InvalidPath,
@@ -362,7 +362,7 @@ async fn it_624_root_candidate_links_refused() {
         fs::create_dir_all(&ws).unwrap();
         fs::create_dir_all(&outside).unwrap();
         make_junction(&ws.join(".ladon"), &outside);
-        let mut state = State::new();
+        let mut state = test_state();
         assert_failed(
             run_init(&mut state, &ws).await,
             FailKind::InvalidPath,
@@ -380,7 +380,7 @@ async fn it_624_root_candidate_links_refused() {
         fs::create_dir_all(ws.join(".ladon")).unwrap();
         fs::create_dir_all(&outside).unwrap();
         make_junction(&ws.join(".ladon").join("cas"), &outside);
-        let mut state = State::new();
+        let mut state = test_state();
         assert_failed(
             run_init(&mut state, &ws).await,
             FailKind::InvalidPath,
@@ -400,7 +400,7 @@ async fn it_624_root_candidate_links_refused() {
         fs::create_dir_all(&outside).unwrap();
         fs::write(&target, "outside\n").unwrap();
         make_file_symlink(&ws.join(".ladon").join("meta.turso"), &target);
-        let mut state = State::new();
+        let mut state = test_state();
         assert_failed(
             run_init(&mut state, &ws).await,
             FailKind::InvalidPath,
@@ -421,7 +421,7 @@ async fn it_624_root_candidate_links_refused() {
         fs::create_dir_all(&outside).unwrap();
         fs::write(&target, "outside\n").unwrap();
         make_file_symlink(&ws.join(".LADONignore"), &target);
-        let mut state = State::new();
+        let mut state = test_state();
         assert_failed(
             run_init(&mut state, &ws).await,
             FailKind::InvalidPath,
@@ -441,7 +441,7 @@ async fn it_625_capture_and_list_statuses() {
     fs::write(root.join("untracked.txt"), "plain\n").unwrap();
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("docs").join("a.md"), "doc\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     match run_capture(&mut state, "notes.md").await {
@@ -487,7 +487,7 @@ async fn it_626_listing_order_and_omission() {
     fs::write(root.join("zeta.txt"), "z\n").unwrap();
     fs::write(root.join("Alpha.txt"), "a\n").unwrap();
     fs::write(root.join("beta.txt"), "b\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     // Directories first, then names ASCII-case-insensitively; .ladon and .git are omitted.
@@ -520,7 +520,7 @@ async fn it_626_listing_order_and_omission() {
 async fn it_627_list_limit_truncates() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     for index in 0..=app::LIST_LIMIT {
         fs::write(root.join(format!("f{index:05}.txt")), "x").unwrap();
@@ -535,7 +535,7 @@ async fn it_627_list_limit_truncates() {
 async fn it_628_history_newest_first_chain_valid() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     fs::write(root.join("notes.md"), "one\n").unwrap();
     assert!(matches!(
@@ -568,7 +568,7 @@ async fn it_629_history_not_found_and_deleted_rows() {
     let root = canonical(base.path());
     fs::write(root.join("gone.md"), "bye\n").unwrap();
     fs::write(root.join("plain.txt"), "plain\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     assert!(matches!(
         run_capture(&mut state, "gone.md").await,
@@ -611,7 +611,7 @@ async fn it_629_history_not_found_and_deleted_rows() {
 async fn it_630_diff_between_text_versions() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     fs::write(root.join("doc.txt"), "a\nb\nc\n").unwrap();
     assert!(matches!(
@@ -656,7 +656,7 @@ async fn it_630_diff_between_text_versions() {
 async fn it_631_diff_max_lines_truncates() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     fs::write(root.join("long.txt"), "").unwrap();
     assert!(matches!(
@@ -686,7 +686,7 @@ async fn it_631_diff_max_lines_truncates() {
 async fn it_632_binary_version_not_diffed() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     // A zero byte at the start of the newer version.
@@ -730,7 +730,7 @@ async fn it_632_binary_version_not_diffed() {
 async fn it_633_non_utf8_version_not_diffed() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     // Invalid UTF-8 without a zero byte.
@@ -772,7 +772,7 @@ async fn it_633_non_utf8_version_not_diffed() {
 async fn it_634_oversized_version_not_loaded() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     // One byte over the limit: the newer version is refused.
@@ -816,7 +816,7 @@ async fn it_634_oversized_version_not_loaded() {
 async fn it_635_cold_version_diff_unavailable() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     fs::write(root.join("notes.md"), "old\n").unwrap();
     assert!(matches!(
@@ -862,7 +862,7 @@ async fn it_635_cold_version_diff_unavailable() {
 async fn it_636_diff_rejects_unknown_or_foreign_versions() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
     fs::write(root.join("a.txt"), "a\n").unwrap();
     assert!(matches!(
@@ -901,7 +901,7 @@ async fn it_637_invalid_paths_refused() {
     let root = base_root.join("ws");
     fs::create_dir_all(&root).unwrap();
     fs::write(base_root.join("outside.txt"), "outside\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     for relative in ["../outside.txt", "/abs.txt", "C:/x.txt", "docs//a.md", "docs\\..\\x"] {
@@ -961,7 +961,7 @@ async fn it_638_links_listed_not_followed() {
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("secret.txt"), "secret\n").unwrap();
     make_junction(&root.join("shared").join("link"), &outside);
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     let (relative_dir, rows, _) = folder(run_list(&mut state, "shared").await);
@@ -994,7 +994,7 @@ async fn it_639_capture_path_rules() {
     let root = canonical(base.path());
     fs::write(root.join("notes.md"), "text\n").unwrap();
     fs::create_dir_all(root.join("sub")).unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     assert_failed(
@@ -1043,7 +1043,7 @@ async fn it_640_rule_file_reload_and_parse_failure() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
     fs::write(root.join("notes.md"), "rules\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     // A rule file that cannot be parsed stops the capture and records nothing.
@@ -1071,7 +1071,7 @@ async fn it_640_rule_file_reload_and_parse_failure() {
     // Opening a workspace whose rule file cannot be parsed fails and keeps the open one.
     let other_dir = tempfile::tempdir().unwrap();
     let other = canonical(other_dir.path());
-    let mut scratch = State::new();
+    let mut scratch = test_state();
     assert!(matches!(run_init(&mut scratch, &other).await, Reply::Opened { .. }));
     fs::write(other.join(".LADONignore"), "{a,b\n").unwrap();
     assert_failed(
@@ -1089,7 +1089,7 @@ async fn it_641_kernel_failures_report_messages() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
     fs::write(root.join("locked.txt"), "held\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     {
@@ -1116,7 +1116,7 @@ async fn it_641_kernel_failures_report_messages() {
     let blocked_dir = tempfile::tempdir().unwrap();
     let blocked = canonical(blocked_dir.path());
     fs::write(blocked.join(".ladon"), "not a folder").unwrap();
-    let mut fresh = State::new();
+    let mut fresh = test_state();
     assert_failed(
         run_init(&mut fresh, &blocked).await,
         FailKind::Kernel,
@@ -1130,7 +1130,7 @@ async fn it_663_missing_rule_file_refuses_capture() {
     let base = tempfile::tempdir().unwrap();
     let root = canonical(base.path());
     fs::write(root.join("notes.md"), "rules\n").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &root).await, Reply::Opened { .. }));
 
     // With the root rule file gone, capture refuses and records nothing.
@@ -1215,7 +1215,7 @@ async fn it_644_guard_and_diff_block_messages() {
     assert!(matches!(passed, Reply::Opened { .. }));
 
     // The handler keeps working after a guarded failure.
-    let mut state = State::new();
+    let mut state = test_state();
     assert_failed(
         run_list(&mut state, "").await,
         FailKind::NoWorkspace,
@@ -1290,7 +1290,7 @@ async fn it_646_list_drives() {
     let workspace_text = display_of(ws_dir.path());
     let workspace_root = format!("{}\\", workspace_text[..2].to_ascii_uppercase());
 
-    let mut state = State::new();
+    let mut state = test_state();
     let drives = match app::handle(&mut state, Command::ListDrives).await {
         Reply::Drives { drives } => drives,
         other => panic!("expected Drives, got {other:?}"),
@@ -1330,7 +1330,7 @@ async fn it_646_list_drives() {
 async fn it_647_open_drive_initialises_and_opens() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = canonical(tmp.path());
-    let mut state = State::new();
+    let mut state = test_state();
     let root = match app::handle(&mut state, Command::OpenDrive { path: arg(&dir) }).await {
         Reply::Opened { root } => root,
         other => panic!("expected Opened, got {other:?}"),
@@ -1348,13 +1348,13 @@ async fn it_647_open_drive_initialises_and_opens() {
 async fn it_648_open_drive_keeps_existing_workspace() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = canonical(tmp.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &dir).await, Reply::Opened { .. }));
     fs::write(dir.join("notes.md"), "one\n").unwrap();
     assert!(matches!(run_capture(&mut state, "notes.md").await, Reply::Captured { .. }));
     drop(state);
     fs::write(dir.join(".LADONignore"), "# custom\n").unwrap();
-    let mut second = State::new();
+    let mut second = test_state();
     assert!(matches!(
         app::handle(&mut second, Command::OpenDrive { path: arg(&dir) }).await,
         Reply::Opened { .. }
@@ -1371,7 +1371,7 @@ async fn it_649_open_drive_refusals() {
     let dir = canonical(tmp.path());
     fs::write(dir.join("notes.md"), "x").unwrap();
     fs::create_dir(dir.join("sub")).unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     let open = |path: String| Command::OpenDrive { path };
     assert_failed(
         app::handle(&mut state, open("relative/dir".into())).await,
@@ -1411,7 +1411,7 @@ async fn it_650_open_drive_init_failure_message() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = canonical(tmp.path());
     fs::write(dir.join(".ladon"), "not a folder").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert_failed(
         app::handle(&mut state, Command::OpenDrive { path: arg(&dir) }).await,
         FailKind::Kernel,
@@ -1438,7 +1438,7 @@ async fn it_651_listing_omits_hidden_and_system() {
     fs::write(dir.join("visible.txt"), "v").unwrap();
     write_with_attributes(&dir.join("hidden.txt"), 0x2);
     write_with_attributes(&dir.join("system.txt"), 0x4);
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &dir).await, Reply::Opened { .. }));
     let (_, rows, _) = folder(run_list(&mut state, "").await);
     let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
@@ -1454,7 +1454,7 @@ async fn it_652_list_subfolders_folders_only() {
     fs::create_dir(dir.join(".git")).unwrap();
     fs::write(dir.join("zeta.txt"), "z").unwrap();
     fs::write(dir.join(".LADONignore"), "").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     match app::handle(&mut state, Command::ListSubfolders { path: arg(&dir) }).await {
         Reply::Subfolders { path, names } => {
             assert_eq!(path, arg(&dir));
@@ -1474,7 +1474,7 @@ async fn it_653_list_subfolders_refusals() {
     let outside = tempfile::tempdir().unwrap();
     make_junction(&dir.join("link"), &canonical(outside.path()));
     fs::write(dir.join("link2.txt"), "x").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     match app::handle(&mut state, Command::ListSubfolders { path: arg(&dir) }).await {
         Reply::Subfolders { names, .. } => assert_eq!(names, ["real"]),
         other => panic!("expected Subfolders, got {other:?}"),
@@ -1508,7 +1508,7 @@ async fn it_654_open_file_refusals() {
     let dir = canonical(tmp.path());
     fs::write(dir.join("notes.md"), "x").unwrap();
     fs::create_dir(dir.join("sub")).unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &dir).await, Reply::Opened { .. }));
     let open = |path: &str| Command::OpenFile { relative_path: path.to_string() };
     assert_failed(app::handle(&mut state, open("sub")).await, FailKind::InvalidPath, app::MSG_INVALID_PATH);
@@ -1521,7 +1521,7 @@ async fn it_654_open_file_refusals() {
 async fn it_655_create_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = canonical(tmp.path());
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &dir).await, Reply::Opened { .. }));
     let create = |name: &str| Command::CreateFolder { relative_dir: String::new(), name: name.to_string() };
     match app::handle(&mut state, create("新建文件夹")).await {
@@ -1534,7 +1534,7 @@ async fn it_655_create_folder() {
     assert_failed(app::handle(&mut state, create("CON")).await, FailKind::InvalidPath, model::MSG_NAME_INVALID);
     assert_failed(app::handle(&mut state, create(".ladon")).await, FailKind::Refused, app::MSG_INTERNAL_REFUSED);
     assert_failed(app::handle(&mut state, create(&"a".repeat(256))).await, FailKind::InvalidPath, model::MSG_NAME_INVALID);
-    let mut fresh = State::new();
+    let mut fresh = test_state();
     assert_failed(app::handle(&mut fresh, create("x")).await, FailKind::NoWorkspace, app::MSG_NO_WORKSPACE);
 }
 
@@ -1546,7 +1546,7 @@ async fn it_656_rename_path() {
     fs::write(dir.join("notes.md"), "one").unwrap();
     fs::create_dir(dir.join("docs")).unwrap();
     fs::write(dir.join("docs/one.txt"), "1").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &dir).await, Reply::Opened { .. }));
     assert!(matches!(run_capture(&mut state, "notes.md").await, Reply::Captured { .. }));
     assert!(matches!(run_capture(&mut state, "docs/one.txt").await, Reply::Captured { .. }));
@@ -1566,7 +1566,7 @@ async fn it_657_delete_path_refusals() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = canonical(tmp.path());
     fs::write(dir.join("keep.txt"), "k").unwrap();
-    let mut state = State::new();
+    let mut state = test_state();
     assert!(matches!(run_init(&mut state, &dir).await, Reply::Opened { .. }));
     let delete = |path: &str| Command::DeletePath { relative_path: path.to_string() };
     assert_failed(app::handle(&mut state, delete("missing.txt")).await, FailKind::NotFound, app::MSG_NOT_FOUND);
@@ -1583,7 +1583,7 @@ async fn it_657_delete_path_refusals() {
 #[cfg(windows)]
 #[tokio::test]
 async fn it_658_list_drives_capacity() {
-    let mut state = State::new();
+    let mut state = test_state();
     let drives = match app::handle(&mut state, Command::ListDrives).await {
         Reply::Drives { drives } => drives,
         other => panic!("expected Drives, got {other:?}"),
@@ -1595,4 +1595,18 @@ async fn it_658_list_drives_capacity() {
     let total = system.total_bytes.expect("total size of C:");
     let free = system.free_bytes.expect("free space of C:");
     assert!(free <= total);
+}
+
+/// A window state. Unless a test has chosen its own settings folder, the settings folder is one of this test run:
+/// opening a workspace records it as the workspace opened last, and that must not reach the user's own settings.
+fn test_state() -> ladon_ui_prototype::app::State {
+    static SETTINGS: std::sync::Once = std::sync::Once::new();
+    SETTINGS.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("ladon-test-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("settings folder for the tests");
+        if std::env::var_os("LADON_SETTINGS_DIR").is_none() {
+            std::env::set_var("LADON_SETTINGS_DIR", &dir);
+        }
+    });
+    ladon_ui_prototype::app::State::new()
 }

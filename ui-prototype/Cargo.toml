@@ -1,6 +1,6 @@
 [package]
 name = "ladon-ui-prototype"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 license = "AGPL-3.0"
 
@@ -43,6 +43,16 @@ required-features = ["kernel"]
 [[test]]
 name = "it_ui_actions"
 path = "tests/it_ui_actions.rs"
+required-features = ["kernel"]
+
+[[test]]
+name = "it_cloud_view"
+path = "tests/it_cloud_view.rs"
+required-features = ["kernel"]
+
+[[test]]
+name = "it_update"
+path = "tests/it_update.rs"
 required-features = ["kernel"]
 
 [dev-dependencies]

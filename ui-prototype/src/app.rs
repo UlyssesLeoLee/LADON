@@ -16,7 +16,7 @@ use chrono::{FixedOffset, Local};
 use ladon_explorer::app_settings::{self, AppSettings};
 use ladon_explorer::engine::Engine;
 use ladon_explorer::storage_rules::ArchiveMode;
-use ladon_explorer::{folder_policy, google_agent, google_oauth, policy, shell, tagging};
+use ladon_explorer::{cloud_view, folder_policy, google_agent, google_oauth, policy, shell, tagging, updater};
 
 use crate::model;
 use ladon_explorer::app_settings::FolderDefaults;
@@ -47,6 +47,22 @@ pub const MSG_RULE_PARSE_FAILED: &str =
 pub const MSG_OPEN_FAILED: &str =
     "无法打开该工作区。请检查 .ladon 目录和 .LADONignore 规则文件是否完整。";
 pub const MSG_INIT_FAILED: &str = "无法初始化该文件夹。请检查该文件夹的写入权限。";
+pub const MSG_CLOUD_LIST_FAILED: &str = "无法读取云端文件列表。";
+pub const MSG_CLOUD_FETCH_FAILED: &str =
+    "无法从 Google Drive 取回这个文件。请确认已登录，并且本机设置了归档密钥（LADON_ARCHIVE_KEY_HEX）。";
+pub const MSG_CLOUD_TOO_LARGE: &str = "文件超过 512 MiB，暂不支持从云端取回。";
+pub const MSG_UPDATE_CHECK_FAILED: &str = "无法检查更新。请确认网络可以访问 GitHub，稍后再试。";
+pub const MSG_UPDATE_DOWNLOAD_FAILED: &str = "无法下载更新，或下载的文件与发布页的校验值不符，已放弃安装。请稍后再试。";
+pub const MSG_UPDATE_UNAVAILABLE: &str = "这个版本已不能用于更新，请重新检查更新。";
+pub const MSG_UPDATE_START_FAILED: &str = "无法启动安装程序。LADON 没有做任何更改。";
+pub const MSG_UPDATE_NO_FOLDER: &str = "找不到 LADON 的设置文件夹，无法保存更新。";
+pub const MSG_CLOUD_NEEDS_WORKSPACE: &str =
+    "Google 云端硬盘列出工作区里归档到云端的文件。请先打开一个工作区，之后双击云端硬盘会自动打开上次的工作区。";
+/// File in the settings folder that holds the root of the workspace opened last.
+const LAST_WORKSPACE_FILE: &str = "last-workspace.txt";
+pub const MSG_CLOUD_MARK_FAILED: &str = "无法为取回的文件加上来自网络的标记，已取消保存。";
+/// The provider name the archive records use for Google Drive.
+const CLOUD_PROVIDER: &str = "google_drive";
 pub const MSG_DRIVE_INIT_FAILED: &str =
     "无法初始化该驱动器。请检查写入权限；访问系统盘等受保护位置时，请以管理员身份运行 LADON。";
 pub const MSG_LIST_FAILED: &str = "无法读取该文件夹。";
@@ -115,6 +131,13 @@ pub enum ArchiveTarget {
     GoogleDrive,
 }
 
+/// What a cloud fetch is for: a copy in the Downloads folder, or a file to open from the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudPurpose {
+    Download,
+    Open,
+}
+
 /// One request from the window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -127,6 +150,15 @@ pub enum Command {
     ListDrives,
     /// Lists the drive rows again without changing the page. Used after a Google sign-in or sign-out.
     RefreshDrives,
+    /// Lists the cloud files of the open workspace in one folder ("" for the top). Reads the index only.
+    ListCloud { dir: String },
+    /// Fetches one archived version from Google Drive: to the Downloads folder, or to the cache to open.
+    FetchCloud { version_id: String, purpose: CloudPurpose },
+    /// Asks GitHub for a newer LADON build. Reads the release list only; nothing is downloaded.
+    CheckUpdate,
+    /// Downloads the named release, checks it against its SHA-256, and starts the installer, which waits for
+    /// this window to close. The window must close when `UpdateStarted` arrives.
+    InstallUpdate { version: String },
     /// Opens a drive root as the workspace, initialising it first when it holds no database.
     OpenDrive { path: String },
     /// Lists the folders directly under one absolute directory path.
@@ -255,6 +287,15 @@ pub enum Reply {
     Drives { drives: Vec<model::DriveRow> },
     /// The reply to `RefreshDrives`: the same rows as `Drives`, without the page change.
     DriveRows { drives: Vec<model::DriveRow> },
+    /// The reply to `ListCloud`: the folder shown and its rows. `opened` is set when the listing
+    /// reopened the workspace that was opened last, because none was open.
+    CloudListing { workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>, opened: bool },
+    /// The reply to `FetchCloud`: the path the file was saved to, or the file that was opened.
+    CloudFetched { purpose: CloudPurpose, path: String },
+    /// The reply to `CheckUpdate`: the running version, and the newer version when GitHub has one.
+    UpdateChecked { current: String, latest: Option<String> },
+    /// The reply to `InstallUpdate`: the installer waits for this window to close, so the window closes now.
+    UpdateStarted { version: String },
     /// The reply to `ListSubfolders`: the request path as given and the folder names, sorted by
     /// their lowercased text.
     Subfolders { path: String, names: Vec<String> },
@@ -378,6 +419,10 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         }
         Command::ListDrives => list_drives(),
         Command::RefreshDrives => Reply::DriveRows { drives: drive_rows_now() },
+        Command::ListCloud { dir } => list_cloud(state, &dir).await,
+        Command::CheckUpdate => check_update().await,
+        Command::InstallUpdate { version } => install_update(&version).await,
+        Command::FetchCloud { version_id, purpose } => fetch_cloud(state, &version_id, purpose).await,
         Command::OpenDrive { path } => open_drive(state, &path).await,
         Command::ListSubfolders { path } => list_subfolders(&path),
         Command::OpenFile { relative_path } => open_file(state, &relative_path),
@@ -870,6 +915,7 @@ async fn open_candidate(state: &mut State, candidate: Candidate) -> Reply {
     match Engine::open(&candidate.root).await {
         Ok(engine) => {
             let root = display_path(&engine.root);
+            remember_workspace(&engine.root);
             state.engine = Some(engine);
             state.rule_mtime = rule_mtime;
             Reply::Opened { root }
@@ -914,6 +960,7 @@ async fn init_candidate(state: &mut State, candidate: Candidate, message: &'stat
     match Engine::init(&candidate.root).await {
         Ok(engine) => {
             let root = display_path(&engine.root);
+            remember_workspace(&engine.root);
             state.engine = Some(engine);
             state.rule_mtime = rule_mtime;
             Reply::Opened { root }
@@ -979,6 +1026,219 @@ fn drive_rows_now() -> Vec<model::DriveRow> {
         drives.push(model::google_drive_row());
     }
     drives
+}
+
+/// Lists the cloud files of the open workspace in one folder. Reads the local index only, so it needs no network.
+async fn list_cloud(state: &mut State, dir: &str) -> Reply {
+    let mut opened = false;
+    if state.engine.is_none() {
+        match reopen_remembered(state).await {
+            Reply::Opened { .. } => opened = true,
+            other => return other,
+        }
+    }
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let dir = match checked_relative(dir) {
+        Ok(dir) => dir,
+        Err(reply) => return reply,
+    };
+    match cloud_view::collect(&engine.store, CLOUD_PROVIDER).await {
+        Ok(files) => {
+            let entries = cloud_view::children(&files, &dir);
+            Reply::CloudListing { workspace: display_path(&engine.root), dir, entries, opened }
+        }
+        Err(_) => failed(FailKind::Kernel, MSG_CLOUD_LIST_FAILED),
+    }
+}
+
+/// Opens the workspace that was opened last, so that the Google Drive row works after a restart.
+/// When there is none, or its folder is gone or not initialised, the row asks for a workspace.
+async fn reopen_remembered(state: &mut State) -> Reply {
+    let Some(root) = remembered_workspace() else {
+        return failed(FailKind::NoWorkspace, MSG_CLOUD_NEEDS_WORKSPACE);
+    };
+    match root_candidate(&root.to_string_lossy(), MSG_OPEN_FAILED) {
+        Ok(candidate) if candidate.initialised => open_candidate(state, candidate).await,
+        _ => failed(FailKind::NoWorkspace, MSG_CLOUD_NEEDS_WORKSPACE),
+    }
+}
+
+/// The version of this window. The update checks compare the releases with it.
+fn running_version() -> updater::Version {
+    updater::Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or(updater::Version(0, 0, 0))
+}
+
+/// Folder that the installer puts LADON in. The update script starts the window from here afterwards.
+fn install_folder() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("Programs").join("LADON"))
+}
+
+fn update_failed(message: &str, err: impl std::fmt::Display) -> Reply {
+    Reply::Failed { kind: FailKind::Kernel, message: message.to_string(), detail: Some(format!("{err:#}")) }
+}
+
+/// Reads the release list and reports the newer version, if there is one.
+async fn check_update() -> Reply {
+    let current = running_version();
+    match updater::latest_update(current).await {
+        Ok(latest) => Reply::UpdateChecked {
+            current: current.to_string(),
+            latest: latest.map(|release| release.version.to_string()),
+        },
+        Err(err) => update_failed(MSG_UPDATE_CHECK_FAILED, err),
+    }
+}
+
+/// Downloads the release named by `version` and checks it. Only then does the update script start, and it
+/// installs after this window closes. Nothing is installed when a check or a download fails.
+async fn install_update(version: &str) -> Reply {
+    let Some(wanted) = updater::Version::parse(version) else {
+        return failed(FailKind::Refused, MSG_UPDATE_UNAVAILABLE);
+    };
+    let release = match updater::latest_update(running_version()).await {
+        Ok(Some(release)) if release.version == wanted => release,
+        Ok(_) => return failed(FailKind::Refused, MSG_UPDATE_UNAVAILABLE),
+        Err(err) => return update_failed(MSG_UPDATE_CHECK_FAILED, err),
+    };
+    let Some(settings) = settings_dir() else {
+        return failed(FailKind::Kernel, MSG_UPDATE_NO_FOLDER);
+    };
+    let Some(install) = install_folder() else {
+        return failed(FailKind::Kernel, MSG_UPDATE_NO_FOLDER);
+    };
+    let updates = settings.join("updates");
+    let folder = updates.join(wanted.to_string());
+    let zip = match updater::download_verified(&release, &folder).await {
+        Ok(zip) => zip,
+        Err(err) => return update_failed(MSG_UPDATE_DOWNLOAD_FAILED, err),
+    };
+    let script = match updater::write_apply_script(&updates) {
+        Ok(script) => script,
+        Err(err) => return update_failed(MSG_UPDATE_START_FAILED, err),
+    };
+    let stage = folder.join("stage");
+    let log = updates.join(updater::UPDATE_LOG_NAME);
+    let args = updater::ApplyArgs {
+        window_pid: std::process::id(),
+        zip: &zip,
+        stage: &stage,
+        install_dir: &install,
+        log: &log,
+    };
+    match updater::start_apply(&script, &args) {
+        Ok(()) => Reply::UpdateStarted { version: wanted.to_string() },
+        Err(err) => update_failed(MSG_UPDATE_START_FAILED, err),
+    }
+}
+
+/// Fetches one archived version from Google Drive. A download is saved to the Downloads folder. A file to open is
+/// saved to the cache and started with Explorer, as a double click would start it. Either way the file is marked as
+/// downloaded from the internet before it is used.
+async fn fetch_cloud(state: &State, version_id: &str, purpose: CloudPurpose) -> Reply {
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let version = match engine.store.version(version_id).await {
+        Ok(Some(version)) => version,
+        Ok(None) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+        Err(_) => return failed(FailKind::Kernel, MSG_CLOUD_FETCH_FAILED),
+    };
+    let relative = match engine.store.list_files().await {
+        Ok(files) => files.into_iter().find(|file| file.id == version.file_id).map(|file| file.relative_path),
+        Err(_) => None,
+    };
+    let Some(relative) = relative else {
+        return failed(FailKind::NotFound, MSG_NOT_FOUND);
+    };
+    if version.byte_size > cloud_view::MAX_CLOUD_FETCH_BYTES {
+        return failed(FailKind::Refused, MSG_CLOUD_TOO_LARGE);
+    }
+    let policy = match folder_policy::check_external(&engine.root) {
+        Ok(policy) => policy,
+        Err(_) => return failed(FailKind::Refused, MSG_ARCHIVE_POLICY_REFUSED),
+    };
+    let provider = match provider_for(&ArchiveTarget::GoogleDrive, policy.as_ref()) {
+        Ok(provider) => provider,
+        Err(reply) => return reply,
+    };
+    let bytes = match engine.load_version(version_id, Some(provider.as_ref())).await {
+        Ok(bytes) => bytes,
+        Err(_) => return failed(FailKind::Kernel, MSG_CLOUD_FETCH_FAILED),
+    };
+    let name = relative.rsplit('/').next().unwrap_or_default().to_string();
+    let target = match purpose {
+        CloudPurpose::Download => downloads_dir().map(|dir| unique_path(&dir, &name)),
+        CloudPurpose::Open => cloud_cache_dir(&version.content_hash).map(|dir| dir.join(&name)),
+    };
+    let Some(target) = target else {
+        return failed(FailKind::Kernel, MSG_CLOUD_FETCH_FAILED);
+    };
+    let written = match target.parent() {
+        Some(parent) => fs::create_dir_all(parent),
+        None => Ok(()),
+    }
+    .and_then(|()| fs::write(&target, &bytes));
+    if written.is_err() {
+        return failed(FailKind::Kernel, MSG_CLOUD_FETCH_FAILED);
+    }
+    if cloud_view::mark_from_internet(&target).is_err() {
+        let _ = fs::remove_file(&target);
+        return failed(FailKind::Kernel, MSG_CLOUD_MARK_FAILED);
+    }
+    let shown = display_path(&target);
+    if purpose == CloudPurpose::Open {
+        if !cfg!(windows) {
+            return failed(FailKind::Refused, MSG_WINDOWS_ONLY);
+        }
+        match std::process::Command::new("explorer.exe").arg(&shown).spawn() {
+            Ok(child) => drop(child),
+            Err(_) => return failed(FailKind::Kernel, MSG_OPEN_FILE_FAILED),
+        }
+    }
+    Reply::CloudFetched { purpose, path: shown }
+}
+
+/// The Downloads folder of the user, from `USERPROFILE`.
+fn downloads_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())?;
+    Some(PathBuf::from(base).join("Downloads"))
+}
+
+/// Folder of the files opened from the cloud: `%LOCALAPPDATA%\LADON\cloud-cache\<start of the content hash>`.
+/// Files are named by their content, so a second open of the same version reuses the same folder.
+fn cloud_cache_dir(content_hash: &str) -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty())?;
+    let key: String = content_hash.chars().filter(char::is_ascii_alphanumeric).take(16).collect();
+    if key.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(base).join("LADON").join("cloud-cache").join(key))
+}
+
+/// `dir\name`, or `dir\name (2).ext`, `(3)` and so on when a file with that name is already there.
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let path = Path::new(name);
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(name);
+    let ext = path.extension().and_then(|ext| ext.to_str());
+    for number in 2..1000 {
+        let candidate = match ext {
+            Some(ext) => format!("{stem} ({number}).{ext}"),
+            None => format!("{stem} ({number})"),
+        };
+        let path = dir.join(candidate);
+        if !path.exists() {
+            return path;
+        }
+    }
+    dir.join(format!("{stem} ({})", Local::now().timestamp_millis()))
 }
 
 /// True when `root` holds the metadata database as a regular file that is neither a
@@ -1271,6 +1531,22 @@ fn settings_dir() -> Option<PathBuf> {
         return Some(PathBuf::from(dir));
     }
     std::env::var_os("LOCALAPPDATA").map(|dir| PathBuf::from(dir).join("LADON"))
+}
+
+/// Records the root of an opened workspace in the settings folder. Failing to record it is not an error:
+/// the workspace still opens, and only the Google Drive row cannot reopen it.
+fn remember_workspace(root: &Path) {
+    if let Some(dir) = settings_dir() {
+        let _ = fs::create_dir_all(&dir);
+        let _ = fs::write(dir.join(LAST_WORKSPACE_FILE), root.to_string_lossy().as_bytes());
+    }
+}
+
+/// The root of the workspace opened last, when that folder still exists.
+fn remembered_workspace() -> Option<PathBuf> {
+    let text = fs::read_to_string(settings_dir()?.join(LAST_WORKSPACE_FILE)).ok()?;
+    let path = PathBuf::from(text.trim());
+    path.is_dir().then_some(path)
 }
 
 /// Runs a settings action in the settings folder, or reports that there is none.

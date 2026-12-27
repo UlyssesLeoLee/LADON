@@ -82,7 +82,7 @@ async fn it_660_archive_version_targets() {
     let settings = tempfile::tempdir().unwrap();
     std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
-    let mut state = State::new();
+    let mut state = test_state();
     use_settings(&mut state, settings.path(), "personal_app_data", true).await;
     init(&mut state, &dir).await;
     capture(&mut state, "plain.txt").await;
@@ -138,7 +138,7 @@ async fn it_661_restore_version() {
     fs::write(dir.join("plain.txt"), "version one").unwrap();
     let settings = tempfile::tempdir().unwrap();
     std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
-    let mut state = State::new();
+    let mut state = test_state();
     use_settings(&mut state, settings.path(), "personal_app_data", true).await;
     init(&mut state, &dir).await;
     capture(&mut state, "plain.txt").await;
@@ -186,7 +186,7 @@ async fn it_662_archive_applies_rule_edited_after_open() {
     let settings = tempfile::tempdir().unwrap();
     std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
-    let mut state = State::new();
+    let mut state = test_state();
     use_settings(&mut state, settings.path(), "personal_app_data", true).await;
     init(&mut state, &dir).await;
     capture(&mut state, "note.txt").await;
@@ -226,7 +226,7 @@ async fn it_663_folder_defaults_take_effect() {
     std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
     std::env::set_var("LADON_GOOGLE_ACCESS_TOKEN", "token-for-test");
     std::env::remove_var("LADON_GOOGLE_FOLDER_ID");
-    let mut state = State::new();
+    let mut state = test_state();
 
     // Broken settings stop the initialisation, and nothing is written.
     std::env::set_var("LADON_SETTINGS_DIR", settings.path());
@@ -273,4 +273,18 @@ async fn it_663_folder_defaults_take_effect() {
     assert_failed(app::handle(&mut state, to_nas).await, FailKind::Refused, app::MSG_POLICY_READ_FAILED);
     std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
+}
+
+/// A window state. Unless a test has chosen its own settings folder, the settings folder is one of this test run:
+/// opening a workspace records it as the workspace opened last, and that must not reach the user's own settings.
+fn test_state() -> ladon_ui_prototype::app::State {
+    static SETTINGS: std::sync::Once = std::sync::Once::new();
+    SETTINGS.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("ladon-test-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("settings folder for the tests");
+        if std::env::var_os("LADON_SETTINGS_DIR").is_none() {
+            std::env::set_var("LADON_SETTINGS_DIR", &dir);
+        }
+    });
+    ladon_ui_prototype::app::State::new()
 }

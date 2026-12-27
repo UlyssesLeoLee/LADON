@@ -18,7 +18,7 @@ fn arg(path: &Path) -> String {
 }
 
 async fn workspace_at(dir: &Path) -> State {
-    let mut state = State::new();
+    let mut state = test_state();
     let reply = app::handle(&mut state, Command::Init { path: arg(dir), confirmed: true }).await;
     assert!(matches!(reply, Reply::Opened { .. }), "init must open the workspace: {reply:?}");
     state
@@ -317,4 +317,18 @@ async fn ui_act_24_change_plan_needs_two_versions() {
         failed_kind(app::handle(&mut state, Command::GetChangePlan { relative_path: "once.md".into() }).await),
         FailKind::NotFound
     );
+}
+
+/// A window state. Unless a test has chosen its own settings folder, the settings folder is one of this test run:
+/// opening a workspace records it as the workspace opened last, and that must not reach the user's own settings.
+fn test_state() -> ladon_ui_prototype::app::State {
+    static SETTINGS: std::sync::Once = std::sync::Once::new();
+    SETTINGS.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("ladon-test-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("settings folder for the tests");
+        if std::env::var_os("LADON_SETTINGS_DIR").is_none() {
+            std::env::set_var("LADON_SETTINGS_DIR", &dir);
+        }
+    });
+    ladon_ui_prototype::app::State::new()
 }

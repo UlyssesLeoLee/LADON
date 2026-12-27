@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Binary,
   [string]$GuiBinary = '',
   [string]$OutDir = 'E:\LADON-dist',
-  [string]$Version = '0.4.0'
+  [string]$Version = '0.5.0'
 )
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot

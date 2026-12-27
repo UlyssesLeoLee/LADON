@@ -24,6 +24,8 @@ pub mod agent_api;
 pub mod storage_rules;
 pub mod app_settings;
 pub mod folder_policy;
+pub mod cloud_view;
+pub mod updater;
 pub mod cloud_journal;
 pub mod ui_layout;
 pub mod emergence;

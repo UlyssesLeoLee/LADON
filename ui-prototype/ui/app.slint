@@ -38,6 +38,17 @@ export struct DiffItem {
     text: string,
 }
 
+// One row of the cloud view: a folder, or an archived file with its version and archive time.
+export struct CloudItem {
+    name: string,
+    path: string,
+    is-dir: bool,
+    version-id: string,
+    version-text: string,
+    time-text: string,
+    executable: bool,
+}
+
 export struct DriveItem {
     path: string,
     label: string,
@@ -306,11 +317,21 @@ export component AppWindow inherits Window {
     in-out property <bool> history-available: false;
     in-out property <[DriveItem]> drives: [];
     in-out property <int> drive-selected: -1;
+    // Cloud view of the open workspace: the Google Drive row opens it in place of the drive list.
+    in-out property <bool> cloud-view: false;
+    in-out property <string> cloud-workspace: "";
+    in-out property <string> cloud-dir: "";
+    in-out property <[CloudItem]> cloud-items: [];
+    in-out property <int> cloud-selected: -1;
+    in-out property <string> cloud-pending-name: "";
     // Settings page. nas-folder is the first NAS root, which the archive and restore buttons use.
     in-out property <string> nas-folder: "";
     // google-token-set: Google Drive can be used (environment token or saved sign-in).
     in-out property <bool> google-token-set: false;
     in-out property <bool> google-env-token-set: false;
+    // Software update card: the newer release on GitHub, when there is one, and the result of the last check.
+    in-out property <string> update-latest: "";
+    in-out property <string> update-status: "";
     in-out property <bool> google-signed-in: false;
     // Whether the Agent API card shows its capability list and legend.
     in-out property <bool> agent-api-open: false;
@@ -369,6 +390,13 @@ export component AppWindow inherits Window {
     callback close-about();
     callback refresh-folder();
     callback open-drive(string);
+    callback cloud-activate(int);
+    callback cloud-download(int);
+    callback cloud-up();
+    callback cloud-close();
+    callback cloud-run();
+    callback check-update();
+    callback install-update();
     callback show-this-pc();
     callback search-changed(string);
     callback request-restore(int);
@@ -448,6 +476,8 @@ export component AppWindow inherits Window {
         if (root.name-mode == 2) { root.rename-selected(root.dialog-text); }
         if (root.confirm-mode == 1) { root.delete-selected(); }
         if (root.confirm-mode == 2) { root.restore-version(root.restore-index); }
+        if (root.confirm-mode == 3) { root.cloud-run(); }
+        if (root.confirm-mode == 4) { root.install-update(); }
         root.dismiss-dialog();
     }
 
@@ -854,8 +884,120 @@ export component AppWindow inherits Window {
                     }
                 }
 
+                // Cloud view: the files archived to Google Drive, in place of the drive list.
+                if root.page == 2 && root.cloud-view : VerticalLayout {
+                    horizontal-stretch: 1;
+                    padding: 16px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Btn {
+                            label: "返回此电脑";
+                            clicked => { root.cloud-close(); }
+                        }
+                        Btn {
+                            label: "上一级";
+                            disabled: root.cloud-dir == "" || root.busy || root.worker-stopped;
+                            clicked => { root.cloud-up(); }
+                        }
+                        Text {
+                            text: "Google 云端硬盘" + (root.cloud-dir == "" ? "" : " / " + root.cloud-dir);
+                            font-size: 16px;
+                            font-weight: 600;
+                            color: Palette.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    Text {
+                        text: "工作区：" + root.cloud-workspace + "。列出每个文件最新的已归档版本。";
+                        font-size: 12px;
+                        color: Palette.muted;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Palette.surface;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Palette.line;
+                        clip: true;
+
+                        ListView {
+                            width: 100%;
+                            height: 100%;
+                            for item[index] in root.cloud-items : Rectangle {
+                                height: 36px;
+                                background: root.cloud-selected == index ? Palette.nav-active : (cloud-ta.has-hover ? Palette.hover : transparent);
+
+                                cloud-ta := TouchArea {
+                                    width: 100%;
+                                    height: 100%;
+                                    clicked => { root.cloud-selected = index; }
+                                    double-clicked => { root.cloud-activate(index); }
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 12px;
+                                    Text {
+                                        text: item.name;
+                                        font-size: 13px;
+                                        font-weight: item.is-dir ? 600 : 400;
+                                        color: Palette.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Text {
+                                        text: item.version-text;
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: item.time-text;
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            visible: root.cloud-items.length == 0;
+                            x: 0px;
+                            width: 100%;
+                            height: 100%;
+                            text: "这里没有文件。";
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            font-size: 13px;
+                            color: Palette.muted;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Btn {
+                            label: "下载";
+                            disabled: root.cloud-selected < 0 || root.cloud-selected >= root.cloud-items.length || root.cloud-items[root.cloud-selected].is-dir || root.busy || root.worker-stopped;
+                            clicked => { root.cloud-download(root.cloud-selected); }
+                        }
+                        Btn {
+                            label: "打开";
+                            primary: true;
+                            disabled: root.cloud-selected < 0 || root.cloud-selected >= root.cloud-items.length || root.cloud-items[root.cloud-selected].is-dir || root.busy || root.worker-stopped;
+                            clicked => { root.cloud-activate(root.cloud-selected); }
+                        }
+                    }
+                }
+
                 // This PC: the drive roots. Opening one makes it the workspace.
-                if root.page == 2 : VerticalLayout {
+                if root.page == 2 && !root.cloud-view : VerticalLayout {
                     horizontal-stretch: 1;
                     padding: 16px;
                     spacing: 12px;
@@ -1501,6 +1643,46 @@ export component AppWindow inherits Window {
                                         label: "退出登录";
                                         disabled: root.busy || root.worker-stopped;
                                         clicked => { root.google-sign-out(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Software update: checks the GitHub releases of LADON and installs a newer build.
+                        Rectangle {
+                            background: Palette.surface;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "软件更新"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text {
+                                    text: "当前版本 " + root.app-version + "。更新来自 GitHub 发布页：下载后核对 SHA256，再静默安装。安装时 LADON 会关闭，完成后自动重新启动。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                                if root.update-status != "" : Text {
+                                    text: root.update-status;
+                                    font-size: 12px;
+                                    color: Palette.text;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 8px;
+                                    Btn {
+                                        label: "检查更新";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.check-update(); }
+                                    }
+                                    if root.update-latest != "" : Btn {
+                                        label: "下载并安装 " + root.update-latest;
+                                        primary: true;
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.confirm-mode = 4; }
                                     }
                                 }
                             }
@@ -2372,7 +2554,7 @@ export component AppWindow inherits Window {
             TouchArea { }
             Rectangle {
                 width: 460px;
-                height: root.name-mode != 0 ? 200px : 180px;
+                height: (root.name-mode != 0 || root.confirm-mode == 3 || root.confirm-mode == 4) ? 200px : 180px;
                 x: (root.width - self.width) / 2;
                 y: (root.height - self.height) / 2;
                 background: Palette.surface;
@@ -2386,14 +2568,14 @@ export component AppWindow inherits Window {
                     padding: 22px;
                     spacing: 12px;
                     Text {
-                        text: root.name-mode == 1 ? "新建文件夹" : (root.name-mode == 2 ? "重命名" : (root.confirm-mode == 1 ? "移入回收站" : "恢复此版本"));
+                        text: root.name-mode == 1 ? "新建文件夹" : (root.name-mode == 2 ? "重命名" : (root.confirm-mode == 1 ? "移入回收站" : (root.confirm-mode == 3 ? "运行云端文件" : (root.confirm-mode == 4 ? "安装软件更新" : "恢复此版本"))));
                         font-size: 16px;
                         font-weight: 600;
                         color: Palette.text;
                     }
                     Text {
                         visible: root.confirm-mode != 0;
-                        text: root.confirm-mode == 1 ? ("将 " + root.selected-name + " 移入回收站。") : "将替换当前文件的内容，替换前会先保存当前文件的版本。";
+                        text: root.confirm-mode == 1 ? ("将 " + root.selected-name + " 移入回收站。") : (root.confirm-mode == 3 ? ("“" + root.cloud-pending-name + "”是程序或脚本，来自 Google Drive 备份。Windows 会再次提示来源，请确认要运行它。") : (root.confirm-mode == 4 ? ("下载并安装 LADON " + root.update-latest + "。安装前会核对 SHA256。LADON 会关闭，安装完成后自动重新启动。") : "将替换当前文件的内容，替换前会先保存当前文件的版本。"));
                         font-size: 13px;
                         color: Palette.muted;
                         wrap: word-wrap;

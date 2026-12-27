@@ -368,6 +368,16 @@ pub fn tree_row_expandable(path: &str) -> bool {
     !is_google_drive_root(path)
 }
 
+/// Version text of a cloud row: the version number and its size.
+pub fn cloud_version_text(version_no: i64, byte_size: i64) -> String {
+    format!("v{version_no} · {}", format_bytes(u64::try_from(byte_size).unwrap_or(0)))
+}
+
+/// Archive time of a cloud row, to the minute: `2026-12-27T01:35:39Z` shows as `2026-12-27 01:35`.
+pub fn cloud_time_text(created_at: &str) -> String {
+    created_at.replace('T', " ").chars().take(16).collect()
+}
+
 /// One visible row of the folder tree in the navigation pane. `path` is the absolute
 /// display path of the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1607,6 +1617,14 @@ mod name_and_capacity_tests {
     fn ut_659_drive_rows_have_no_capacity() {
         let rows = drive_rows(&[('C', true), ('D', false)]);
         assert!(rows.iter().all(|row| row.total_bytes.is_none() && row.free_bytes.is_none()));
+    }
+
+    #[test]
+    fn cloud_row_texts_show_version_size_and_minute() {
+        assert_eq!(cloud_version_text(3, 2048), format!("v3 · {}", format_bytes(2048)));
+        assert_eq!(cloud_version_text(1, -5), "v1 · 0 B");
+        assert_eq!(cloud_time_text("2026-12-27T01:35:39Z"), "2026-12-27 01:35");
+        assert_eq!(cloud_time_text(""), "");
     }
 
     #[test]

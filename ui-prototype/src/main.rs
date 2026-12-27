@@ -7,13 +7,14 @@
 
 use std::cell::RefCell;
 
+use ladon_explorer::cloud_view;
 use ladon_ui_prototype::{app, fileicon, model};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 slint::slint! {
     #[edition = "1.19"]
-    import { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem, NasItem, ApiItem } from "ui/app.slint";
-    export { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem, NasItem, ApiItem }
+    import { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem, NasItem, ApiItem, CloudItem } from "ui/app.slint";
+    export { AppWindow, FileItem, VersionItem, DiffItem, DriveItem, TreeItem, FileSpaceItem, DocTaskItem, DocNoteItem, NasItem, ApiItem, CloudItem }
 }
 
 const BUSY_STATUS: &str = "正在处理，请稍候。";
@@ -26,8 +27,10 @@ const NO_VERSIONS_NOTE: &str = "该文件还没有版本。";
 const UNTRACKED_STATUS: &str = "未记录";
 /// Status text shown on the This PC page after the drive list arrives.
 const DRIVES_STATUS: &str = "双击驱动器即可打开；未初始化的驱动器会自动初始化。";
-/// Status text when the Google Drive row is opened or expanded. Browsing Drive is not connected yet.
-const GOOGLE_DRIVE_BROWSE_STATUS: &str = "Google 云端硬盘的文件浏览尚未接入。归档请在历史页使用“归档到 Google Drive”。";
+/// Status text of the cloud view when the open workspace has no archived files.
+const CLOUD_EMPTY_STATUS: &str = "这个工作区还没有归档到 Google Drive 的文件。归档请在历史页使用“归档到 Google Drive”。";
+/// Status text of the cloud view when it lists files.
+const CLOUD_HINT_STATUS: &str = "双击文件即可取回并打开；程序和脚本会先请你确认。";
 
 /// State that exists only on the user-interface thread.
 #[derive(Default)]
@@ -56,6 +59,14 @@ struct UiState {
     pending_restore: Option<i32>,
     /// Set when a settings change is sent, until its reply arrives. A plain load leaves the status bar alone.
     settings_change: bool,
+    /// Rows of the cloud view, in the same order as `cloud-items`.
+    cloud_entries: Vec<cloud_view::CloudEntry>,
+    /// Folder shown in the cloud view, relative to the workspace ("" for the top).
+    cloud_dir: String,
+    /// Version of a cloud program that waits for the run confirmation.
+    cloud_pending: Option<String>,
+    /// Set when an update check or install is sent, until its reply arrives. A failure is then shown on the update card too.
+    update_pending: bool,
 }
 
 thread_local! {
@@ -132,10 +143,79 @@ fn wire_callbacks(window: &AppWindow) {
         move |path| {
             with_window(&weak, |ui| {
                 if model::is_google_drive_root(&path) {
-                    set_status(ui, GOOGLE_DRIVE_BROWSE_STATUS, false);
+                    send_command(ui, app::Command::ListCloud { dir: String::new() });
                     return;
                 }
                 send_command(ui, app::Command::OpenDrive { path: path.to_string() });
+            });
+        }
+    });
+
+    window.on_cloud_activate({
+        let weak = weak.clone();
+        move |index| with_window(&weak, |ui| cloud_activate(ui, index))
+    });
+
+    window.on_cloud_download({
+        let weak = weak.clone();
+        move |index| with_window(&weak, |ui| cloud_download(ui, index))
+    });
+
+    window.on_cloud_up({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                let dir = UI.with(|state| cloud_view::parent_dir(&state.borrow().cloud_dir));
+                send_command(ui, app::Command::ListCloud { dir });
+            });
+        }
+    });
+
+    window.on_cloud_close({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                ui.set_cloud_view(false);
+                set_status(ui, DRIVES_STATUS, false);
+            });
+        }
+    });
+
+    window.on_cloud_run({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                let pending = UI.with(|state| state.borrow_mut().cloud_pending.take());
+                if let Some(version_id) = pending {
+                    send_command(ui, app::Command::FetchCloud { version_id, purpose: app::CloudPurpose::Open });
+                }
+            });
+        }
+    });
+
+    window.on_check_update({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                ui.set_update_status("正在检查更新…".into());
+                UI.with(|state| state.borrow_mut().update_pending = true);
+                send_command(ui, app::Command::CheckUpdate);
+            });
+        }
+    });
+
+    window.on_install_update({
+        let weak = weak.clone();
+        move || {
+            with_window(&weak, |ui| {
+                // The confirmation dialog has already named the version; the button text carries it.
+                let version = ui.get_update_latest().to_string();
+                if version.is_empty() {
+                    return;
+                }
+                ui.set_update_status(format!("正在下载并核对 LADON {version}…").into());
+                UI.with(|state| state.borrow_mut().update_pending = true);
+                send_command(ui, app::Command::InstallUpdate { version });
             });
         }
     });
@@ -515,6 +595,78 @@ fn apply_drive_rows(ui: &AppWindow, drives: Vec<model::DriveRow>) {
     ui.set_drive_selected(-1);
 }
 
+/// Shows the cloud files of one folder in the cloud view, which takes the place of the drive list.
+fn show_cloud_listing(ui: &AppWindow, workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>) {
+    let empty = entries.is_empty();
+    let items: Vec<CloudItem> = entries
+        .iter()
+        .map(|entry| match entry {
+            cloud_view::CloudEntry::Folder { name, path } => CloudItem {
+                name: name.as_str().into(),
+                path: path.as_str().into(),
+                is_dir: true,
+                version_id: SharedString::new(),
+                version_text: SharedString::new(),
+                time_text: SharedString::new(),
+                executable: false,
+            },
+            cloud_view::CloudEntry::File { name, file } => CloudItem {
+                name: name.as_str().into(),
+                path: file.relative_path.as_str().into(),
+                is_dir: false,
+                version_id: file.version_id.as_str().into(),
+                version_text: model::cloud_version_text(file.version_no, file.byte_size).into(),
+                time_text: model::cloud_time_text(&file.created_at).into(),
+                executable: cloud_view::is_executable(name),
+            },
+        })
+        .collect();
+    ui.set_cloud_workspace(workspace.into());
+    ui.set_cloud_dir(dir.as_str().into());
+    ui.set_cloud_items(ModelRc::new(VecModel::from(items)));
+    ui.set_cloud_selected(-1);
+    ui.set_cloud_view(true);
+    ui.set_page(2);
+    UI.with(|state| {
+        let mut state = state.borrow_mut();
+        state.cloud_entries = entries;
+        state.cloud_dir = dir;
+    });
+    set_status(ui, if empty { CLOUD_EMPTY_STATUS } else { CLOUD_HINT_STATUS }, false);
+}
+
+/// The cloud row at `index` of the cloud view, copied so that `UI` is not borrowed while the window changes.
+fn cloud_entry(index: i32) -> Option<cloud_view::CloudEntry> {
+    let index = usize::try_from(index).ok()?;
+    UI.with(|state| state.borrow().cloud_entries.get(index).cloned())
+}
+
+/// Acts on a cloud row: a folder is listed; a file is fetched and opened. A program or script asks first.
+fn cloud_activate(ui: &AppWindow, index: i32) {
+    match cloud_entry(index) {
+        Some(cloud_view::CloudEntry::Folder { path, .. }) => {
+            send_command(ui, app::Command::ListCloud { dir: path });
+        }
+        Some(cloud_view::CloudEntry::File { name, file }) => {
+            if cloud_view::is_executable(&name) {
+                UI.with(|state| state.borrow_mut().cloud_pending = Some(file.version_id));
+                ui.set_cloud_pending_name(name.as_str().into());
+                ui.set_confirm_mode(3);
+            } else {
+                send_command(ui, app::Command::FetchCloud { version_id: file.version_id, purpose: app::CloudPurpose::Open });
+            }
+        }
+        None => {}
+    }
+}
+
+/// Saves a cloud file to the Downloads folder. Folders have nothing to save.
+fn cloud_download(ui: &AppWindow, index: i32) {
+    if let Some(cloud_view::CloudEntry::File { file, .. }) = cloud_entry(index) {
+        send_command(ui, app::Command::FetchCloud { version_id: file.version_id, purpose: app::CloudPurpose::Download });
+    }
+}
+
 /// Applies the reply to one command on the user-interface thread.
 fn apply_reply(ui: &AppWindow, reply: app::Reply) {
     ui.set_busy(false);
@@ -524,6 +676,7 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
     let reload = !silent && UI.with(|state| std::mem::take(&mut state.borrow_mut().history_reload));
     let pending_folder = UI.with(|state| state.borrow_mut().pending_folder.take());
     let settings_change = UI.with(|state| std::mem::take(&mut state.borrow_mut().settings_change));
+    let update_pending = UI.with(|state| std::mem::take(&mut state.borrow_mut().update_pending));
     let restore_pending = UI.with(|state| state.borrow_mut().pending_restore.take());
 
     match reply {
@@ -756,15 +909,52 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
                 set_status(ui, "已把默认值应用到当前工作区。", false);
             }
         }
-        app::Reply::Failed { message, .. } => set_status(ui, &message, true),
+        app::Reply::Failed { message, .. } => {
+            if update_pending {
+                ui.set_update_status(message.as_str().into());
+            }
+            set_status(ui, &message, true);
+        }
         app::Reply::Drives { drives } => {
             apply_drive_rows(ui, drives);
+            ui.set_cloud_view(false);
             ui.set_page(2);
             set_status(ui, DRIVES_STATUS, false);
             send_command(ui, app::Command::LoadSettings);
         }
         // A refresh after sign-in or sign-out keeps the page the user is on.
         app::Reply::DriveRows { drives } => apply_drive_rows(ui, drives),
+        app::Reply::UpdateChecked { current, latest } => match latest {
+            Some(version) => {
+                ui.set_update_latest(version.as_str().into());
+                ui.set_update_status(format!("发现新版本 {version}（当前 {current}）。可以下载并安装。").into());
+                set_status(ui, &format!("发现新版本 {version}"), false);
+            }
+            None => {
+                ui.set_update_latest("".into());
+                ui.set_update_status(format!("已是最新版本（{current}）。").into());
+                set_status(ui, "已是最新版本", false);
+            }
+        },
+        app::Reply::UpdateStarted { version } => {
+            // The installer starts with this window's process id and waits for it to close, so closing now lets it run.
+            ui.set_update_status(format!("正在安装 LADON {version}，LADON 即将关闭并自动重新启动。").into());
+            set_status(ui, &format!("正在安装 {version}"), false);
+            let _ = slint::quit_event_loop();
+        }
+        app::Reply::CloudListing { workspace, dir, entries, opened } => {
+            if opened {
+                ui.set_workspace_root(workspace.as_str().into());
+                ui.set_workspace_open(true);
+            }
+            show_cloud_listing(ui, workspace, dir, entries);
+        }
+        app::Reply::CloudFetched { purpose, path } => match purpose {
+            app::CloudPurpose::Download => set_status(ui, &format!("已保存到 {path}"), false),
+            app::CloudPurpose::Open => {
+                set_status(ui, &format!("已打开 {path}（来自网络的文件，系统可能会再次确认）"), false);
+            }
+        },
         app::Reply::Subfolders { path, names } => {
             let changed = UI.with(|state| {
                 let mut state = state.borrow_mut();
@@ -870,7 +1060,7 @@ fn tree_open(ui: &AppWindow, index: i32) {
         return;
     };
     if model::is_google_drive_root(&row.path) {
-        set_status(ui, GOOGLE_DRIVE_BROWSE_STATUS, false);
+        send_command(ui, app::Command::ListCloud { dir: String::new() });
         return;
     }
     let Some(root) = model::drive_root_of(&row.path) else {

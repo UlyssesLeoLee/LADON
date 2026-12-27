@@ -12,7 +12,7 @@ async fn it_659_settings_page_flow() {
     let nas_b = tempfile::tempdir().unwrap();
     std::env::set_var("LADON_SETTINGS_DIR", settings.path());
     std::env::remove_var("LADON_GOOGLE_ACCESS_TOKEN");
-    let mut state = State::new();
+    let mut state = test_state();
 
     // A NAS folder saved by an earlier version is moved into the settings once.
     let legacy_folder = nas_a.path().canonicalize().unwrap().to_string_lossy().into_owned();
@@ -112,4 +112,18 @@ async fn it_659_settings_page_flow() {
         other => panic!("expected Failed, got {other:?}"),
     }
     assert_eq!(fs::read_to_string(settings.path().join("app_settings.json")).unwrap(), "{ not json");
+}
+
+/// A window state. Unless a test has chosen its own settings folder, the settings folder is one of this test run:
+/// opening a workspace records it as the workspace opened last, and that must not reach the user's own settings.
+fn test_state() -> ladon_ui_prototype::app::State {
+    static SETTINGS: std::sync::Once = std::sync::Once::new();
+    SETTINGS.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("ladon-test-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("settings folder for the tests");
+        if std::env::var_os("LADON_SETTINGS_DIR").is_none() {
+            std::env::set_var("LADON_SETTINGS_DIR", &dir);
+        }
+    });
+    ladon_ui_prototype::app::State::new()
 }
