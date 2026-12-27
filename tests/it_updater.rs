@@ -189,7 +189,7 @@ async fn a_server_error_is_reported_not_parsed() {
 #[tokio::test]
 #[ignore = "talks to GitHub"]
 async fn live_the_published_release_has_a_setup_zip_and_checksums() {
-    let releases = updater::fetch_releases(&client(), updater::RELEASES_API).await.unwrap();
+    let releases = updater::fetch_releases(&updater::client().unwrap(), updater::RELEASES_API).await.unwrap();
     let newest = releases.iter().max_by_key(|release| release.version).expect("the repository has releases");
     let zip = newest
         .assets
