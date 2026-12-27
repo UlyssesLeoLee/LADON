@@ -65,6 +65,7 @@ pub const MSG_DRIVE_INIT_FAILED: &str =
     "无法初始化该驱动器。请检查写入权限；访问系统盘等受保护位置时，请以管理员身份运行 LADON。";
 pub const MSG_LIST_FAILED: &str = "无法读取该文件夹。";
 pub const MSG_CAPTURE_FAILED: &str = "无法记录该文件，请稍后重试。";
+pub const MSG_NOT_RECORDED: &str = "这个文件还没有记录。请先右键选择“记录此文件”，再添加到网盘或 NAS。";
 pub const MSG_HISTORY_FAILED: &str = "无法读取该文件的历史。";
 pub const MSG_DIFF_FAILED: &str = "无法读取这两个版本的内容。";
 pub const MSG_INTERNAL: &str = "内部错误，操作未能完成。请重试；若再次出现，请重新打开应用。";
@@ -129,6 +130,27 @@ pub enum ArchiveTarget {
     GoogleDrive,
 }
 
+/// Where the cloud view reads its files from: the Google Drive archive, or the NAS folder archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloudSource {
+    #[default]
+    GoogleDrive,
+    Nas,
+}
+
+impl CloudSource {
+    /// The provider name that the archive records use for this source.
+    pub fn provider_name(self) -> &'static str {
+        match self {
+            CloudSource::GoogleDrive => CLOUD_PROVIDER,
+            CloudSource::Nas => NAS_PROVIDER,
+        }
+    }
+}
+
+/// The provider name the archive records use for the NAS folder.
+const NAS_PROVIDER: &str = "nas";
+
 /// What a cloud fetch is for: a copy in the Downloads folder, or a file to open from the cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CloudPurpose {
@@ -148,10 +170,11 @@ pub enum Command {
     ListDrives,
     /// Lists the drive rows again without changing the page. Used after a Google sign-in or sign-out.
     RefreshDrives,
-    /// Lists the cloud files of the open workspace in one folder ("" for the top). Reads the index only.
-    ListCloud { dir: String },
-    /// Fetches one archived version from Google Drive: to the Downloads folder, or to the cache to open.
-    FetchCloud { version_id: String, purpose: CloudPurpose },
+    /// Lists the files of the open workspace that are archived to `source`, in one folder ("" for the top).
+    /// Reads the index only.
+    ListCloud { dir: String, source: CloudSource },
+    /// Fetches one archived version from `source`: to the Downloads folder, or to the cache to open.
+    FetchCloud { version_id: String, purpose: CloudPurpose, source: CloudSource },
     /// Asks GitHub for a newer LADON build. Reads the release list only; nothing is downloaded.
     CheckUpdate,
     /// Downloads the named release, checks it against its SHA-256, and starts the installer, which waits for
@@ -187,6 +210,8 @@ pub enum Command {
     GoogleSignOut,
     /// Archives one version to a target.
     ArchiveVersion { version_id: String, target: ArchiveTarget },
+    /// Archives the latest recorded version of a file to a target: the right-click "add to" items.
+    ArchiveFile { relative_path: String, target: ArchiveTarget },
     /// Restores one version over its file. `target` is the archive to read cold content from.
     RestoreVersion { version_id: String, target: Option<ArchiveTarget> },
     /// Gets the restore plan for preview (diff, authorization check).
@@ -287,7 +312,7 @@ pub enum Reply {
     DriveRows { drives: Vec<model::DriveRow> },
     /// The reply to `ListCloud`: the folder shown and its rows. `opened` is set when the listing
     /// reopened the workspace that was opened last, because none was open.
-    CloudListing { workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>, opened: bool },
+    CloudListing { workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>, opened: bool, source: CloudSource },
     /// The reply to `FetchCloud`: the path the file was saved to, or the file that was opened.
     CloudFetched { purpose: CloudPurpose, path: String },
     /// The reply to `CheckUpdate`: the running version, and the newer version when GitHub has one.
@@ -417,10 +442,10 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         }
         Command::ListDrives => list_drives(),
         Command::RefreshDrives => Reply::DriveRows { drives: drive_rows_now() },
-        Command::ListCloud { dir } => list_cloud(state, &dir).await,
+        Command::ListCloud { dir, source } => list_cloud(state, &dir, source).await,
         Command::CheckUpdate => check_update().await,
         Command::InstallUpdate { version } => install_update(&version).await,
-        Command::FetchCloud { version_id, purpose } => fetch_cloud(state, &version_id, purpose).await,
+        Command::FetchCloud { version_id, purpose, source } => fetch_cloud(state, &version_id, purpose, source).await,
         Command::OpenDrive { path } => open_drive(state, &path).await,
         Command::ListSubfolders { path } => list_subfolders(&path),
         Command::OpenFile { relative_path } => open_file(state, &relative_path),
@@ -451,6 +476,7 @@ pub async fn handle(state: &mut State, command: Command) -> Reply {
         }),
         Command::GoogleSignIn => google_sign_in().await,
         Command::ArchiveVersion { version_id, target } => archive_version(state, &version_id, &target).await,
+        Command::ArchiveFile { relative_path, target } => archive_file(state, &relative_path, &target).await,
         Command::RestoreVersion { version_id, target } => restore_version(state, &version_id, target.as_ref()).await,
         Command::GetRestorePlan { version_id } => get_restore_plan(state, &version_id).await,
         Command::CopyPath { relative_path } => copy_path(state, &relative_path),
@@ -1023,18 +1049,26 @@ fn drive_rows_now() -> Vec<model::DriveRow> {
     if google_connected() {
         drives.push(model::google_drive_row());
     }
+    if nas_folder().is_some() {
+        drives.push(model::nas_row());
+    }
     drives
 }
 
 /// Lists the cloud files of the open workspace in one folder. Reads the local index only, so it needs no network.
 /// With no workspace to read, the listing is empty rather than an error.
-async fn list_cloud(state: &mut State, dir: &str) -> Reply {
+async fn list_cloud(state: &mut State, dir: &str, source: CloudSource) -> Reply {
+    let empty = || Reply::CloudListing { workspace: String::new(), dir: String::new(), entries: Vec::new(), opened: false, source };
+    // The NAS view needs a NAS folder; without one there is nothing to list.
+    if source == CloudSource::Nas && nas_folder().is_none() {
+        return empty();
+    }
     let mut opened = false;
     if state.engine.is_none() {
         match reopen_remembered(state).await {
             Some(Reply::Opened { .. }) => opened = true,
             Some(other) => return other,
-            None => return Reply::CloudListing { workspace: String::new(), dir: String::new(), entries: Vec::new(), opened: false },
+            None => return empty(),
         }
     }
     let engine = match workspace(state) {
@@ -1045,13 +1079,21 @@ async fn list_cloud(state: &mut State, dir: &str) -> Reply {
         Ok(dir) => dir,
         Err(reply) => return reply,
     };
-    match cloud_view::collect(&engine.store, CLOUD_PROVIDER).await {
+    match cloud_view::collect(&engine.store, source.provider_name()).await {
         Ok(files) => {
             let entries = cloud_view::children(&files, &dir);
-            Reply::CloudListing { workspace: display_path(&engine.root), dir, entries, opened }
+            Reply::CloudListing { workspace: display_path(&engine.root), dir, entries, opened, source }
         }
         Err(_) => failed(FailKind::Kernel, MSG_CLOUD_LIST_FAILED),
     }
+}
+
+/// The NAS folder that the archive buttons use: the first NAS root in the settings, when it is still a folder.
+pub fn nas_folder() -> Option<String> {
+    let dir = settings_dir()?;
+    let settings = app_settings::load(&dir).ok()?;
+    let root = settings.nas.first()?.root.clone();
+    root.is_dir().then(|| root.display().to_string())
 }
 
 /// Opens the workspace that was opened last, so that the Google Drive row works after a restart.
@@ -1135,7 +1177,7 @@ async fn install_update(version: &str) -> Reply {
 /// Fetches one archived version from Google Drive. A download is saved to the Downloads folder. A file to open is
 /// saved to the cache and started with Explorer, as a double click would start it. Either way the file is marked as
 /// downloaded from the internet before it is used.
-async fn fetch_cloud(state: &State, version_id: &str, purpose: CloudPurpose) -> Reply {
+async fn fetch_cloud(state: &State, version_id: &str, purpose: CloudPurpose, source: CloudSource) -> Reply {
     let engine = match workspace(state) {
         Ok(engine) => engine,
         Err(reply) => return reply,
@@ -1159,7 +1201,14 @@ async fn fetch_cloud(state: &State, version_id: &str, purpose: CloudPurpose) -> 
         Ok(policy) => policy,
         Err(_) => return failed(FailKind::Refused, MSG_ARCHIVE_POLICY_REFUSED),
     };
-    let provider = match provider_for(&ArchiveTarget::GoogleDrive, policy.as_ref()) {
+    let target = match source {
+        CloudSource::GoogleDrive => ArchiveTarget::GoogleDrive,
+        CloudSource::Nas => match nas_folder() {
+            Some(folder) => ArchiveTarget::Nas { folder },
+            None => return failed(FailKind::InvalidPath, MSG_NAS_FOLDER_INVALID),
+        },
+    };
+    let provider = match provider_for(&target, policy.as_ref()) {
         Ok(provider) => provider,
         Err(reply) => return reply,
     };
@@ -1789,6 +1838,30 @@ async fn archive_version(state: &mut State, version_id: &str, target: &ArchiveTa
             }
         }
     }
+}
+
+/// Archives the latest recorded version of a file. A file that has not been recorded has no version yet,
+/// so it is refused with the message that asks for the record first.
+async fn archive_file(state: &mut State, relative_path: &str, target: &ArchiveTarget) -> Reply {
+    let relative = match checked_relative(relative_path) {
+        Ok(relative) => relative,
+        Err(reply) => return reply,
+    };
+    let engine = match workspace(state) {
+        Ok(engine) => engine,
+        Err(reply) => return reply,
+    };
+    let file = match engine.store.find_path(&relative).await {
+        Ok(Some(file)) if !file.deleted => file,
+        Ok(_) => return failed(FailKind::NotFound, MSG_NOT_FOUND),
+        Err(_) => return failed(FailKind::Kernel, MSG_ARCHIVE_FAILED),
+    };
+    let version = match engine.store.latest_version(&file.id).await {
+        Ok(Some(version)) => version,
+        Ok(None) => return failed(FailKind::NotFound, MSG_NOT_RECORDED),
+        Err(_) => return failed(FailKind::Kernel, MSG_ARCHIVE_FAILED),
+    };
+    archive_version(state, &version.id, target).await
 }
 
 /// Gets the restore plan for preview (diff, authorization check).

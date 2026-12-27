@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 use ladon_explorer::cloud_view::CloudEntry;
 use ladon_explorer::model::StorageObject;
 use ladon_explorer::store::Store;
-use ladon_ui_prototype::app::{self, Command, Reply, State};
+use ladon_ui_prototype::app::{self, CloudSource, Command, Reply, State};
 use ladon_ui_prototype::model;
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -66,8 +66,8 @@ async fn archive_one_file(state: &mut State, root: &Path) -> ladon_explorer::mod
 async fn cloud_listing_without_any_workspace_is_empty() {
     let (_serial, _settings) = isolated_settings();
     let mut state = State::new();
-    match app::handle(&mut state, Command::ListCloud { dir: String::new() }).await {
-        Reply::CloudListing { workspace, dir, entries, opened } => {
+    match app::handle(&mut state, Command::ListCloud { dir: String::new(), source: CloudSource::GoogleDrive }).await {
+        Reply::CloudListing { workspace, dir, entries, opened, .. } => {
             assert!(workspace.is_empty(), "no workspace is named: {workspace:?}");
             assert!(dir.is_empty());
             assert!(entries.is_empty(), "nothing to list");
@@ -85,7 +85,7 @@ async fn cloud_listing_shows_only_archived_files_and_folders_one_level_at_a_time
     init_workspace(&mut state, dir.path()).await;
     let captured = archive_one_file(&mut state, dir.path()).await;
 
-    let top = match app::handle(&mut state, Command::ListCloud { dir: String::new() }).await {
+    let top = match app::handle(&mut state, Command::ListCloud { dir: String::new(), source: CloudSource::GoogleDrive }).await {
         Reply::CloudListing { dir, entries, opened, .. } => {
             assert_eq!(dir, "");
             assert!(!opened, "the workspace was already open, so the listing did not reopen it");
@@ -96,7 +96,7 @@ async fn cloud_listing_shows_only_archived_files_and_folders_one_level_at_a_time
     assert_eq!(top.len(), 1, "local.txt was never archived, so the top shows only the docs folder: {top:?}");
     assert!(matches!(&top[0], CloudEntry::Folder { path, .. } if path == "docs"));
 
-    let inside = match app::handle(&mut state, Command::ListCloud { dir: "docs".to_string() }).await {
+    let inside = match app::handle(&mut state, Command::ListCloud { dir: "docs".to_string(), source: CloudSource::GoogleDrive }).await {
         Reply::CloudListing { entries, .. } => entries,
         other => panic!("expected a cloud listing, got {other:?}"),
     };
@@ -124,7 +124,7 @@ async fn cloud_listing_reopens_the_workspace_opened_last_after_a_restart() {
 
     // A new window starts with no workspace open. The Google Drive row still lists its files.
     let mut after_restart = State::new();
-    match app::handle(&mut after_restart, Command::ListCloud { dir: String::new() }).await {
+    match app::handle(&mut after_restart, Command::ListCloud { dir: String::new(), source: CloudSource::GoogleDrive }).await {
         Reply::CloudListing { entries, opened, .. } => {
             assert!(opened, "the listing reopened the workspace opened last");
             assert_eq!(entries.len(), 1, "the archived docs folder is listed: {entries:?}");
@@ -147,11 +147,61 @@ async fn cloud_listing_is_empty_when_the_remembered_workspace_is_gone() {
     assert!(!gone.exists(), "the remembered folder must be gone for this test");
 
     let mut state = State::new();
-    match app::handle(&mut state, Command::ListCloud { dir: String::new() }).await {
+    match app::handle(&mut state, Command::ListCloud { dir: String::new(), source: CloudSource::GoogleDrive }).await {
         Reply::CloudListing { entries, opened, .. } => {
             assert!(entries.is_empty(), "a missing workspace lists nothing");
             assert!(!opened, "a missing workspace must not open");
         }
         other => panic!("a missing workspace is an empty listing: {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn nas_listing_shows_only_files_archived_to_the_nas_folder() {
+    let (_serial, _settings) = isolated_settings();
+    let root = tempfile::tempdir().unwrap();
+    let nas = tempfile::tempdir().unwrap();
+    let mut state = State::new();
+    init_workspace(&mut state, root.path()).await;
+    let captured = archive_one_file(&mut state, root.path()).await;
+
+    // No NAS folder is set up yet, so the NAS view lists nothing, even though a Google Drive copy exists.
+    match app::handle(&mut state, Command::ListCloud { dir: "docs".to_string(), source: CloudSource::Nas }).await {
+        Reply::CloudListing { entries, source, .. } => {
+            assert!(entries.is_empty(), "no NAS folder, nothing to list");
+            assert_eq!(source, CloudSource::Nas);
+        }
+        other => panic!("expected an empty NAS listing: {other:?}"),
+    }
+
+    // Set up the NAS folder and record the file as archived there.
+    let reply = app::handle(&mut state, Command::AddNas { name: "office".to_string(), path: arg(nas.path()) }).await;
+    assert!(matches!(reply, Reply::Settings(_)), "the NAS folder is saved: {reply:?}");
+    let store = Store::new(root.path().join(".ladon").join("meta.turso"));
+    store
+        .archive_record(&StorageObject {
+            content_hash: captured.current_hash.clone(),
+            provider: "nas".to_string(),
+            provider_locator: "a.txt".to_string(),
+            encrypted: true,
+            verified_at: "2026-12-27T00:00:00Z".to_string(),
+        })
+        .await
+        .unwrap();
+
+    match app::handle(&mut state, Command::ListCloud { dir: "docs".to_string(), source: CloudSource::Nas }).await {
+        Reply::CloudListing { entries, source, .. } => {
+            assert_eq!(source, CloudSource::Nas);
+            let names: Vec<&str> = entries.iter().map(|entry| entry.name()).collect();
+            assert_eq!(names, vec!["a.txt"], "the NAS view lists the archived file");
+        }
+        other => panic!("expected the NAS listing: {other:?}"),
+    }
+    match app::handle(&mut state, Command::ListCloud { dir: String::new(), source: CloudSource::Nas }).await {
+        Reply::CloudListing { entries, .. } => {
+            let names: Vec<&str> = entries.iter().map(|entry| entry.name()).collect();
+            assert_eq!(names, vec!["docs"], "the top of the NAS view shows the folder of the file");
+        }
+        other => panic!("expected the NAS listing: {other:?}"),
     }
 }

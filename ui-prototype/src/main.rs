@@ -29,6 +29,8 @@ const UNTRACKED_STATUS: &str = "未记录";
 const DRIVES_STATUS: &str = "双击驱动器即可打开；未初始化的驱动器会自动初始化。";
 /// Status text of the cloud view when the open workspace has no archived files.
 const CLOUD_EMPTY_STATUS: &str = "这个工作区还没有归档到 Google Drive 的文件。归档请在历史页使用“归档到 Google Drive”。";
+/// Status text of the NAS view when the open workspace has no files archived to the NAS folder.
+const CLOUD_NAS_EMPTY_STATUS: &str = "这个工作区还没有归档到 NAS 文件夹的文件。归档请在历史页使用“归档到 NAS”。";
 /// Status text of the cloud view when no workspace has been opened yet, so there is nothing to list.
 const CLOUD_NO_WORKSPACE_STATUS: &str = "还没有打开过工作区，所以这里没有文件。打开工作区并归档到 Google Drive 后，双击云端硬盘即可看到文件。";
 /// Status text of the cloud view when it lists files.
@@ -65,6 +67,8 @@ struct UiState {
     cloud_entries: Vec<cloud_view::CloudEntry>,
     /// Folder shown in the cloud view, relative to the workspace ("" for the top).
     cloud_dir: String,
+    /// Source of the rows in the cloud view: the Google Drive archive or the NAS folder archive.
+    cloud_source: app::CloudSource,
     /// Version of a cloud program that waits for the run confirmation.
     cloud_pending: Option<String>,
     /// Set when an update check or install is sent, until its reply arrives. A failure is then shown on the update card too.
@@ -145,7 +149,11 @@ fn wire_callbacks(window: &AppWindow) {
         move |path| {
             with_window(&weak, |ui| {
                 if model::is_google_drive_root(&path) {
-                    send_command(ui, app::Command::ListCloud { dir: String::new() });
+                    send_command(ui, app::Command::ListCloud { dir: String::new(), source: app::CloudSource::GoogleDrive });
+                    return;
+                }
+                if model::is_nas_root(&path) {
+                    send_command(ui, app::Command::ListCloud { dir: String::new(), source: app::CloudSource::Nas });
                     return;
                 }
                 send_command(ui, app::Command::OpenDrive { path: path.to_string() });
@@ -168,7 +176,7 @@ fn wire_callbacks(window: &AppWindow) {
         move || {
             with_window(&weak, |ui| {
                 let dir = UI.with(|state| cloud_view::parent_dir(&state.borrow().cloud_dir));
-                send_command(ui, app::Command::ListCloud { dir });
+                send_command(ui, app::Command::ListCloud { dir, source: current_cloud_source() });
             });
         }
     });
@@ -189,7 +197,7 @@ fn wire_callbacks(window: &AppWindow) {
             with_window(&weak, |ui| {
                 let pending = UI.with(|state| state.borrow_mut().cloud_pending.take());
                 if let Some(version_id) = pending {
-                    send_command(ui, app::Command::FetchCloud { version_id, purpose: app::CloudPurpose::Open });
+                    send_command(ui, app::Command::FetchCloud { version_id, purpose: app::CloudPurpose::Open, source: current_cloud_source() });
                 }
             });
         }
@@ -335,6 +343,11 @@ fn wire_callbacks(window: &AppWindow) {
     window.on_archive_version({
         let weak = weak.clone();
         move |index, target| with_window(&weak, |ui| archive_version(ui, index, &target))
+    });
+
+    window.on_archive_file({
+        let weak = weak.clone();
+        move |path, target| with_window(&weak, |ui| archive_file(ui, &path, &target))
     });
 
     window.on_restore_version({
@@ -598,9 +611,11 @@ fn apply_drive_rows(ui: &AppWindow, drives: Vec<model::DriveRow>) {
 }
 
 /// Shows the cloud files of one folder in the cloud view, which takes the place of the drive list.
-fn show_cloud_listing(ui: &AppWindow, workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>) {
+fn show_cloud_listing(ui: &AppWindow, workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>, source: app::CloudSource) {
     let empty = entries.is_empty();
     let no_workspace = workspace.is_empty();
+    let nas = source == app::CloudSource::Nas;
+    ui.set_cloud_title(if nas { "NAS 文件夹".into() } else { "Google 云端硬盘".into() });
     let items: Vec<CloudItem> = entries
         .iter()
         .map(|entry| match entry {
@@ -634,9 +649,12 @@ fn show_cloud_listing(ui: &AppWindow, workspace: String, dir: String, entries: V
         let mut state = state.borrow_mut();
         state.cloud_entries = entries;
         state.cloud_dir = dir;
+        state.cloud_source = source;
     });
     let text = if no_workspace {
         CLOUD_NO_WORKSPACE_STATUS
+    } else if empty && nas {
+        CLOUD_NAS_EMPTY_STATUS
     } else if empty {
         CLOUD_EMPTY_STATUS
     } else {
@@ -651,11 +669,16 @@ fn cloud_entry(index: i32) -> Option<cloud_view::CloudEntry> {
     UI.with(|state| state.borrow().cloud_entries.get(index).cloned())
 }
 
+/// The source the cloud view is showing: Google Drive or the NAS folder.
+fn current_cloud_source() -> app::CloudSource {
+    UI.with(|state| state.borrow().cloud_source)
+}
+
 /// Acts on a cloud row: a folder is listed; a file is fetched and opened. A program or script asks first.
 fn cloud_activate(ui: &AppWindow, index: i32) {
     match cloud_entry(index) {
         Some(cloud_view::CloudEntry::Folder { path, .. }) => {
-            send_command(ui, app::Command::ListCloud { dir: path });
+            send_command(ui, app::Command::ListCloud { dir: path, source: current_cloud_source() });
         }
         Some(cloud_view::CloudEntry::File { name, file }) => {
             if cloud_view::is_executable(&name) {
@@ -663,7 +686,7 @@ fn cloud_activate(ui: &AppWindow, index: i32) {
                 ui.set_cloud_pending_name(name.as_str().into());
                 ui.set_confirm_mode(3);
             } else {
-                send_command(ui, app::Command::FetchCloud { version_id: file.version_id, purpose: app::CloudPurpose::Open });
+                send_command(ui, app::Command::FetchCloud { version_id: file.version_id, purpose: app::CloudPurpose::Open, source: current_cloud_source() });
             }
         }
         None => {}
@@ -673,7 +696,7 @@ fn cloud_activate(ui: &AppWindow, index: i32) {
 /// Saves a cloud file to the Downloads folder. Folders have nothing to save.
 fn cloud_download(ui: &AppWindow, index: i32) {
     if let Some(cloud_view::CloudEntry::File { file, .. }) = cloud_entry(index) {
-        send_command(ui, app::Command::FetchCloud { version_id: file.version_id, purpose: app::CloudPurpose::Download });
+        send_command(ui, app::Command::FetchCloud { version_id: file.version_id, purpose: app::CloudPurpose::Download, source: current_cloud_source() });
     }
 }
 
@@ -952,12 +975,12 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             set_status(ui, &format!("正在安装 {version}"), false);
             let _ = slint::quit_event_loop();
         }
-        app::Reply::CloudListing { workspace, dir, entries, opened } => {
+        app::Reply::CloudListing { workspace, dir, entries, opened, source } => {
             if opened {
                 ui.set_workspace_root(workspace.as_str().into());
                 ui.set_workspace_open(true);
             }
-            show_cloud_listing(ui, workspace, dir, entries);
+            show_cloud_listing(ui, workspace, dir, entries, source);
         }
         app::Reply::CloudFetched { purpose, path } => match purpose {
             app::CloudPurpose::Download => set_status(ui, &format!("已保存到 {path}"), false),
@@ -978,6 +1001,21 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             }
         }
     }
+}
+
+/// Archives the latest recorded version of the file at `path`, from the right-click menu. The NAS target needs a
+/// NAS folder that is set.
+fn archive_file(ui: &AppWindow, path: &str, target: &str) {
+    let target = if target == "nas" {
+        let folder = ui.get_nas_folder().to_string();
+        if folder.is_empty() {
+            return;
+        }
+        app::ArchiveTarget::Nas { folder }
+    } else {
+        app::ArchiveTarget::GoogleDrive
+    };
+    send_command(ui, app::Command::ArchiveFile { relative_path: path.to_string(), target });
 }
 
 /// Archives the version at `index` of the history page. The NAS target needs a NAS folder that is set.
@@ -1070,7 +1108,11 @@ fn tree_open(ui: &AppWindow, index: i32) {
         return;
     };
     if model::is_google_drive_root(&row.path) {
-        send_command(ui, app::Command::ListCloud { dir: String::new() });
+        send_command(ui, app::Command::ListCloud { dir: String::new(), source: app::CloudSource::GoogleDrive });
+        return;
+    }
+    if model::is_nas_root(&row.path) {
+        send_command(ui, app::Command::ListCloud { dir: String::new(), source: app::CloudSource::Nas });
         return;
     }
     let Some(root) = model::drive_root_of(&row.path) else {

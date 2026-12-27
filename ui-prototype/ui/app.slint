@@ -320,6 +320,8 @@ export component AppWindow inherits Window {
     // Cloud view of the open workspace: the Google Drive row opens it in place of the drive list.
     in-out property <bool> cloud-view: false;
     in-out property <string> cloud-workspace: "";
+    // Name of the cloud view's source: "Google 云端硬盘" or "NAS 文件夹".
+    in-out property <string> cloud-title: "Google 云端硬盘";
     in-out property <string> cloud-dir: "";
     in-out property <[CloudItem]> cloud-items: [];
     in-out property <int> cloud-selected: -1;
@@ -379,6 +381,8 @@ export component AppWindow inherits Window {
     callback google-sign-in();
     callback google-sign-out();
     callback archive-version(int, string);
+    // Archives the latest version of a recorded file: target "nas" or "google".
+    callback archive-file(string, string);
     callback restore-version(int);
     callback go-up();
     callback select-row(int);
@@ -448,6 +452,10 @@ export component AppWindow inherits Window {
     property <bool> tag-open: false;
     property <bool> api-open: false;
     property <bool> menu-open: false;
+    // Heights of the two row menus, from their rows: MenuRow is 28px, spacers 9px, gaps 1px, padding 6px (4px for
+    // the classic menu). Both menus are kept inside the window, so a row low in the list does not cut them off.
+    property <length> ctx-menu-height: 408px;
+    property <length> classic-menu-height: 252px;
     property <bool> classic-open: false;
     property <int> menu-row: -1;
     property <bool> suggest-open: false;
@@ -901,7 +909,7 @@ export component AppWindow inherits Window {
                             clicked => { root.cloud-up(); }
                         }
                         Text {
-                            text: "Google 云端硬盘" + (root.cloud-dir == "" ? "" : " / " + root.cloud-dir);
+                            text: root.cloud-title + (root.cloud-dir == "" ? "" : " / " + root.cloud-dir);
                             font-size: 16px;
                             font-weight: 600;
                             color: Palette.text;
@@ -2246,9 +2254,9 @@ export component AppWindow inherits Window {
         ctx-menu := Rectangle {
             visible: root.menu-open && root.page == 0 && root.section == 0;
             x: root.width - 548px;
-            y: 190px + (root.menu-row + 1) * 40px;
+            y: max(8px, min(190px + (root.menu-row + 1) * 40px, root.height - root.ctx-menu-height - 8px));
             width: 236px;
-            height: 338px;
+            height: root.ctx-menu-height;
             background: Palette.surface;
             border-radius: 10px;
             border-width: 1px;
@@ -2314,6 +2322,22 @@ export component AppWindow inherits Window {
                         root.close-overlays();
                     }
                 }
+                MenuRow {
+                    label: "添加到 NAS 目录";
+                    disabled: !root.file-ready || !root.selected-tracked || root.nas-folder == "";
+                    clicked => {
+                        root.archive-file(root.selected-path, "nas");
+                        root.close-overlays();
+                    }
+                }
+                MenuRow {
+                    label: "添加到谷歌网盘目录";
+                    disabled: !root.file-ready || !root.selected-tracked || !root.google-token-set;
+                    clicked => {
+                        root.archive-file(root.selected-path, "google");
+                        root.close-overlays();
+                    }
+                }
                 Rectangle { height: 9px; }
                 MenuRow { label: "Windows 传统菜单"; clicked => { root.menu-open = false; root.classic-open = true; } }
             }
@@ -2323,9 +2347,9 @@ export component AppWindow inherits Window {
         classic-menu := Rectangle {
             visible: root.classic-open && root.page == 0 && root.section == 0;
             x: root.width - 548px;
-            y: 190px + (root.menu-row + 1) * 40px;
+            y: max(8px, min(190px + (root.menu-row + 1) * 40px, root.height - root.classic-menu-height - 8px));
             width: 236px;
-            height: 252px;
+            height: root.classic-menu-height;
             background: Palette.surface;
             border-radius: 6px;
             border-width: 1px;

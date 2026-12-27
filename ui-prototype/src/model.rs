@@ -345,9 +345,29 @@ pub fn google_drive_row() -> DriveRow {
     }
 }
 
-/// Status text of a row on the This PC page: the Google Drive row shows that it is connected.
+/// Root of the NAS row on the This PC page and in the folder tree. Like the Google Drive row it is not a
+/// filesystem path: it lists the files archived to the NAS folder.
+pub const NAS_ROOT: &str = "nas-folder:";
+
+/// True for the NAS row.
+pub fn is_nas_root(path: &str) -> bool {
+    path == NAS_ROOT
+}
+
+/// The NAS row, shown while a NAS folder is set up and reachable.
+pub fn nas_row() -> DriveRow {
+    DriveRow {
+        root: NAS_ROOT.to_string(),
+        label: "NAS 文件夹".to_string(),
+        initialised: false,
+        total_bytes: None,
+        free_bytes: None,
+    }
+}
+
+/// Status text of a row on the This PC page: the Google Drive and NAS rows show that they are connected.
 pub fn drive_row_status(row: &DriveRow) -> &'static str {
-    if is_google_drive_root(&row.root) {
+    if is_google_drive_root(&row.root) || is_nas_root(&row.root) {
         "已连接"
     } else {
         drive_status_text(row.initialised)
@@ -358,14 +378,16 @@ pub fn drive_row_status(row: &DriveRow) -> &'static str {
 pub fn drive_row_capacity(row: &DriveRow) -> String {
     if is_google_drive_root(&row.root) {
         "云端存储".to_string()
+    } else if is_nas_root(&row.root) {
+        "网络位置".to_string()
     } else {
         capacity_text(row.total_bytes, row.free_bytes)
     }
 }
 
-/// Whether a folder-tree row can be expanded. The Google Drive row has no folders to list.
+/// Whether a folder-tree row can be expanded. The Google Drive and NAS rows have no folders to list.
 pub fn tree_row_expandable(path: &str) -> bool {
-    !is_google_drive_root(path)
+    !is_google_drive_root(path) && !is_nas_root(path)
 }
 
 /// Version text of a cloud row: the version number and its size.
