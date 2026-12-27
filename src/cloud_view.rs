@@ -4,7 +4,7 @@
 //! Listing reads the local index only. Downloading goes through the engine, which decrypts the
 //! object, and the window writes the bytes out with [`mark_from_internet`] applied.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
@@ -74,26 +74,24 @@ pub fn build(files: &[(FileRecord, Vec<VersionRecord>)], archived: &HashSet<Stri
     out
 }
 
-/// Reads the index and returns the cloud files for `provider`. Each content hash is checked once.
+/// Reads the index and returns the cloud files for `provider`.
 pub async fn collect(store: &Store, provider: &str) -> Result<Vec<CloudFile>> {
-    let mut files = Vec::new();
-    let mut archived = HashSet::new();
-    let mut checked = HashSet::new();
-    for file in store.list_files().await? {
-        if file.deleted {
-            continue;
-        }
-        let versions = store.versions(&file.id).await?;
-        for version in &versions {
-            if checked.insert(version.content_hash.clone())
-                && store.archives(&version.content_hash).await?.iter().any(|object| object.provider == provider)
-            {
-                archived.insert(version.content_hash.clone());
-            }
-        }
-        files.push((file, versions));
+    // One read for the whole index: a store call opens its own connection, so a call per file was slow
+    // on large workspaces.
+    let snapshot = store.cloud_snapshot(provider).await?;
+    let mut by_file: HashMap<String, Vec<VersionRecord>> = HashMap::new();
+    for version in snapshot.versions {
+        by_file.entry(version.file_id.clone()).or_default().push(version);
     }
-    Ok(build(&files, &archived))
+    let files: Vec<(FileRecord, Vec<VersionRecord>)> = snapshot
+        .files
+        .into_iter()
+        .map(|file| {
+            let versions = by_file.remove(&file.id).unwrap_or_default();
+            (file, versions)
+        })
+        .collect();
+    Ok(build(&files, &snapshot.archived))
 }
 
 /// The entries directly inside `dir`, a relative folder path such as `reports/2026` or `""` for the top.
@@ -279,5 +277,56 @@ mod tests {
         mark_from_internet(&path).unwrap();
         assert!(is_marked_from_internet(&path));
         assert_eq!(std::fs::read(&path).unwrap(), b"MZ test bytes", "the mark does not change the file bytes");
+    }
+
+    /// Times the listing on a large index. Run with `cargo test --lib timing_cloud_listing -- --ignored --nocapture`.
+    #[tokio::test]
+    #[ignore = "timing only"]
+    async fn timing_cloud_listing_on_a_large_index() {
+        use crate::model::StorageObject;
+        use turso::params;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("meta.turso"));
+        store.init().await.unwrap();
+        let conn = store.connect().await.unwrap();
+        const FILES: usize = 2000;
+        for i in 0..FILES {
+            let file_id = format!("file-{i}");
+            let path = format!("dir{}/file{i}.txt", i % 50);
+            let current = format!("hash-{i}-2");
+            conn.execute(
+                "INSERT INTO resources(id,relative_path,current_hash,version_no,sensitive,deleted,updated_at) VALUES(?1,?2,?3,2,0,0,?4)",
+                params![file_id.as_str(), path.as_str(), current.as_str(), "2026-12-27T00:00:00Z"],
+            )
+            .await
+            .unwrap();
+            for number in 1..=2i64 {
+                let version_id = format!("v-{i}-{number}");
+                let hash = format!("hash-{i}-{number}");
+                conn.execute(
+                    "INSERT INTO versions(id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at) VALUES(?1,?2,?3,?4,10,0,'[]','test','',?5)",
+                    params![version_id.as_str(), file_id.as_str(), number, hash.as_str(), "2026-12-27T00:00:00Z"],
+                )
+                .await
+                .unwrap();
+            }
+            if i % 2 == 0 {
+                store
+                    .archive_record(&StorageObject {
+                        content_hash: format!("hash-{i}-1"),
+                        provider: "google_drive".into(),
+                        provider_locator: format!("loc-{i}"),
+                        encrypted: true,
+                        verified_at: "2026-12-27T00:00:00Z".into(),
+                    })
+                    .await
+                    .unwrap();
+            }
+        }
+        let started = std::time::Instant::now();
+        let files = collect(&store, "google_drive").await.unwrap();
+        println!("cloud listing of {FILES} files: {} listed in {:?}", files.len(), started.elapsed());
+        assert_eq!(files.len(), FILES / 2, "every even file has an archived first version");
     }
 }

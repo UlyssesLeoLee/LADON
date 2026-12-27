@@ -13,7 +13,7 @@ use std::sync::{Mutex, MutexGuard};
 use ladon_explorer::cloud_view::CloudEntry;
 use ladon_explorer::model::StorageObject;
 use ladon_explorer::store::Store;
-use ladon_ui_prototype::app::{self, Command, FailKind, Reply, State};
+use ladon_ui_prototype::app::{self, Command, Reply, State};
 use ladon_ui_prototype::model;
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -63,15 +63,17 @@ async fn archive_one_file(state: &mut State, root: &Path) -> ladon_explorer::mod
 }
 
 #[tokio::test]
-async fn cloud_listing_needs_an_open_workspace() {
+async fn cloud_listing_without_any_workspace_is_empty() {
     let (_serial, _settings) = isolated_settings();
     let mut state = State::new();
     match app::handle(&mut state, Command::ListCloud { dir: String::new() }).await {
-        Reply::Failed { kind, message, .. } => {
-            assert!(matches!(kind, FailKind::NoWorkspace), "no workspace is the reason: {kind:?}");
-            assert_eq!(message, app::MSG_CLOUD_NEEDS_WORKSPACE);
+        Reply::CloudListing { workspace, dir, entries, opened } => {
+            assert!(workspace.is_empty(), "no workspace is named: {workspace:?}");
+            assert!(dir.is_empty());
+            assert!(entries.is_empty(), "nothing to list");
+            assert!(!opened, "no workspace was opened");
         }
-        other => panic!("no workspace and none opened before, so no listing: {other:?}"),
+        other => panic!("no workspace is an empty listing, not an error: {other:?}"),
     }
 }
 
@@ -133,7 +135,7 @@ async fn cloud_listing_reopens_the_workspace_opened_last_after_a_restart() {
 }
 
 #[tokio::test]
-async fn cloud_listing_asks_for_a_workspace_when_the_remembered_one_is_gone() {
+async fn cloud_listing_is_empty_when_the_remembered_workspace_is_gone() {
     let (_serial, _settings) = isolated_settings();
     let gone: PathBuf = {
         let root = tempfile::tempdir().unwrap();
@@ -146,10 +148,10 @@ async fn cloud_listing_asks_for_a_workspace_when_the_remembered_one_is_gone() {
 
     let mut state = State::new();
     match app::handle(&mut state, Command::ListCloud { dir: String::new() }).await {
-        Reply::Failed { kind, message, .. } => {
-            assert!(matches!(kind, FailKind::NoWorkspace), "a missing workspace is the reason: {kind:?}");
-            assert_eq!(message, app::MSG_CLOUD_NEEDS_WORKSPACE);
+        Reply::CloudListing { entries, opened, .. } => {
+            assert!(entries.is_empty(), "a missing workspace lists nothing");
+            assert!(!opened, "a missing workspace must not open");
         }
-        other => panic!("a missing workspace must not open: {other:?}"),
+        other => panic!("a missing workspace is an empty listing: {other:?}"),
     }
 }

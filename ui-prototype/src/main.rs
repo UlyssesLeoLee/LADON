@@ -29,6 +29,8 @@ const UNTRACKED_STATUS: &str = "未记录";
 const DRIVES_STATUS: &str = "双击驱动器即可打开；未初始化的驱动器会自动初始化。";
 /// Status text of the cloud view when the open workspace has no archived files.
 const CLOUD_EMPTY_STATUS: &str = "这个工作区还没有归档到 Google Drive 的文件。归档请在历史页使用“归档到 Google Drive”。";
+/// Status text of the cloud view when no workspace has been opened yet, so there is nothing to list.
+const CLOUD_NO_WORKSPACE_STATUS: &str = "还没有打开过工作区，所以这里没有文件。打开工作区并归档到 Google Drive 后，双击云端硬盘即可看到文件。";
 /// Status text of the cloud view when it lists files.
 const CLOUD_HINT_STATUS: &str = "双击文件即可取回并打开；程序和脚本会先请你确认。";
 
@@ -598,6 +600,7 @@ fn apply_drive_rows(ui: &AppWindow, drives: Vec<model::DriveRow>) {
 /// Shows the cloud files of one folder in the cloud view, which takes the place of the drive list.
 fn show_cloud_listing(ui: &AppWindow, workspace: String, dir: String, entries: Vec<cloud_view::CloudEntry>) {
     let empty = entries.is_empty();
+    let no_workspace = workspace.is_empty();
     let items: Vec<CloudItem> = entries
         .iter()
         .map(|entry| match entry {
@@ -632,7 +635,14 @@ fn show_cloud_listing(ui: &AppWindow, workspace: String, dir: String, entries: V
         state.cloud_entries = entries;
         state.cloud_dir = dir;
     });
-    set_status(ui, if empty { CLOUD_EMPTY_STATUS } else { CLOUD_HINT_STATUS }, false);
+    let text = if no_workspace {
+        CLOUD_NO_WORKSPACE_STATUS
+    } else if empty {
+        CLOUD_EMPTY_STATUS
+    } else {
+        CLOUD_HINT_STATUS
+    };
+    set_status(ui, text, false);
 }
 
 /// The cloud row at `index` of the cloud view, copied so that `UI` is not borrowed while the window changes.

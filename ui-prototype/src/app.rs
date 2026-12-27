@@ -56,8 +56,6 @@ pub const MSG_UPDATE_DOWNLOAD_FAILED: &str = "无法下载更新，或下载的�
 pub const MSG_UPDATE_UNAVAILABLE: &str = "这个版本已不能用于更新，请重新检查更新。";
 pub const MSG_UPDATE_START_FAILED: &str = "无法启动安装程序。LADON 没有做任何更改。";
 pub const MSG_UPDATE_NO_FOLDER: &str = "找不到 LADON 的设置文件夹，无法保存更新。";
-pub const MSG_CLOUD_NEEDS_WORKSPACE: &str =
-    "Google 云端硬盘列出工作区里归档到云端的文件。请先打开一个工作区，之后双击云端硬盘会自动打开上次的工作区。";
 /// File in the settings folder that holds the root of the workspace opened last.
 const LAST_WORKSPACE_FILE: &str = "last-workspace.txt";
 pub const MSG_CLOUD_MARK_FAILED: &str = "无法为取回的文件加上来自网络的标记，已取消保存。";
@@ -1029,12 +1027,14 @@ fn drive_rows_now() -> Vec<model::DriveRow> {
 }
 
 /// Lists the cloud files of the open workspace in one folder. Reads the local index only, so it needs no network.
+/// With no workspace to read, the listing is empty rather than an error.
 async fn list_cloud(state: &mut State, dir: &str) -> Reply {
     let mut opened = false;
     if state.engine.is_none() {
         match reopen_remembered(state).await {
-            Reply::Opened { .. } => opened = true,
-            other => return other,
+            Some(Reply::Opened { .. }) => opened = true,
+            Some(other) => return other,
+            None => return Reply::CloudListing { workspace: String::new(), dir: String::new(), entries: Vec::new(), opened: false },
         }
     }
     let engine = match workspace(state) {
@@ -1055,14 +1055,12 @@ async fn list_cloud(state: &mut State, dir: &str) -> Reply {
 }
 
 /// Opens the workspace that was opened last, so that the Google Drive row works after a restart.
-/// When there is none, or its folder is gone or not initialised, the row asks for a workspace.
-async fn reopen_remembered(state: &mut State) -> Reply {
-    let Some(root) = remembered_workspace() else {
-        return failed(FailKind::NoWorkspace, MSG_CLOUD_NEEDS_WORKSPACE);
-    };
+/// `None` when there is none, or its folder is gone or not initialised: the row then lists nothing.
+async fn reopen_remembered(state: &mut State) -> Option<Reply> {
+    let root = remembered_workspace()?;
     match root_candidate(&root.to_string_lossy(), MSG_OPEN_FAILED) {
-        Ok(candidate) if candidate.initialised => open_candidate(state, candidate).await,
-        _ => failed(FailKind::NoWorkspace, MSG_CLOUD_NEEDS_WORKSPACE),
+        Ok(candidate) if candidate.initialised => Some(open_candidate(state, candidate).await),
+        _ => None,
     }
 }
 

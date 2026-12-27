@@ -4,9 +4,16 @@ use async_trait::async_trait;
 use chrono::Utc;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
-use std::{fmt, path::{Path, PathBuf}, time::Duration};
+use std::{collections::HashSet, fmt, path::{Path, PathBuf}, time::Duration};
 use turso::{params, Builder};
 use uuid::Uuid;
+
+/// The rows behind the cloud listing, read by `Store::cloud_snapshot`.
+pub struct CloudSnapshot {
+    pub files: Vec<FileRecord>,
+    pub versions: Vec<VersionRecord>,
+    pub archived: HashSet<String>,
+}
 
 const MIGRATION_004: &str = include_str!("../sql/004_document_tasks.sql");
 const COUNTED_TABLES: [&str; 5] = ["resources", "versions", "doc_tasks", "annotations", "governance_events"];
@@ -359,6 +366,27 @@ impl Store {
         let conn=self.connect().await?;
         let mut r=conn.query("SELECT content_hash,provider,provider_locator,encrypted,verified_at FROM archive_objects WHERE content_hash=?1 ORDER BY verified_at DESC",[hash]).await?;
         let mut out=Vec::new();while let Some(row)=r.next().await?{out.push(StorageObject{content_hash:row.get(0)?,provider:row.get(1)?,provider_locator:row.get(2)?,encrypted:row.get::<i64>(3)?!=0,verified_at:row.get(4)?});}Ok(out)
+    }
+    /// Everything the cloud listing needs, read on one connection: every file, every version (newest
+    /// first within a file), and the content hashes archived on `provider`.
+    pub async fn cloud_snapshot(&self, provider: &str) -> Result<CloudSnapshot> {
+        let conn = self.connect().await?;
+        let mut rows = conn.query("SELECT id,relative_path,current_hash,version_no,sensitive,deleted FROM resources ORDER BY relative_path", ()).await?;
+        let mut files = Vec::new();
+        while let Some(row) = rows.next().await? {
+            files.push(FileRecord { id: row.get(0)?, relative_path: row.get(1)?, current_hash: row.get(2)?, version_no: row.get(3)?, sensitive: row.get::<i64>(4)? != 0, deleted: row.get::<i64>(5)? != 0 });
+        }
+        let mut rows = conn.query("SELECT id,file_id,number,content_hash,byte_size,sensitive,changed_sections_json,actor,reason,created_at FROM versions ORDER BY file_id, number DESC", ()).await?;
+        let mut versions = Vec::new();
+        while let Some(row) = rows.next().await? {
+            versions.push(parse_version(&row)?);
+        }
+        let mut rows = conn.query("SELECT DISTINCT content_hash FROM archive_objects WHERE provider=?1", [provider]).await?;
+        let mut archived = HashSet::new();
+        while let Some(row) = rows.next().await? {
+            archived.insert(row.get::<String>(0)?);
+        }
+        Ok(CloudSnapshot { files, versions, archived })
     }
     /// Enqueue a backup job for later upload (offline queue).
     pub async fn enqueue_backup_job(&self, content_hash: &str, provider: &str) -> Result<String> {
