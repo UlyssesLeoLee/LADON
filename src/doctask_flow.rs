@@ -18,7 +18,8 @@ use crate::doctask_outline;
 use crate::doctask_reconcile::reconcile_decision;
 use crate::doctask_service::{Caller, EngineGate, TransferGate};
 use crate::doctask_store::{
-    AnchorReview, DocStore, LinkRecord, NewEvent, RowWrite, StatusChange, StepEvent, TaskRow,
+    AnchorReview, DocStore, LinkRecord, NewEvent, Precondition, RowWrite, StatusChange, StepEvent,
+    TaskRow,
 };
 use crate::engine::Engine;
 use crate::model::FileRecord;
@@ -525,7 +526,7 @@ impl<'a> DocFlow<'a> {
     pub async fn open(engine: &'a Engine, caller: Caller) -> Result<DocFlow<'a>> {
         engine.store.ensure_schema(false).await?;
         let ds = DocStore::new(engine.store.clone());
-        ds.backfill().await?;
+        ds.backfill_if_needed().await?;
         Ok(Self::build(engine, ds, caller))
     }
 
@@ -855,21 +856,25 @@ impl<'a> DocFlow<'a> {
         let task = self.find_task(&snap, handle).await?;
         require_adopted(&task)?;
         let from = expect_from(&task, &[TaskState::Approval], Principal::Human)?;
-        let transition = lookup_transition(from, TaskState::Working, Principal::Human)?;
-        let latest = latest_plan(&snap.plans, &task.id).cloned();
-        let stale = self.plan_is_stale(latest.as_ref()).await?;
-        let mut guard = self.base_guard(&snap, &task);
-        guard.subject_hash_matches = true;
-        guard.plan_stale = stale;
-        if let Err(err) = check_guards(transition, &guard) {
-            if err.code == ErrorCode::StalePlan {
-                if let Some(plan) = latest.as_ref() {
-                    self.supersede_stale(&task, plan).await?;
-                }
-                return Err(err.into());
-            }
+        lookup_transition(from, TaskState::Working, Principal::Human)?;
+        // Only guard 4 is decided here; the other guards are left to `approve`, which runs them
+        // after the confirmation. Nothing is written unless the latest submitted plan is stale,
+        // and a store error of the staleness check or of the supersede write propagates.
+        let Some(plan) = latest_plan(&snap.plans, &task.id)
+            .filter(|plan| plan.status == PlanStatus::Submitted)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        if !self.plan_is_stale(Some(&plan)).await? {
+            return Ok(());
         }
-        Ok(())
+        self.supersede_stale(&task, &plan).await?;
+        Err(fail(
+            ErrorCode::StalePlan,
+            "方案的目标版本或哈希已过期，任务已回到分析阶段",
+            "重新提交方案",
+        ))
     }
 
     /// The version number of the task's baseline.
@@ -898,9 +903,24 @@ impl<'a> DocFlow<'a> {
         events: Vec<StepEvent>,
         moved: (&str, &str),
     ) -> Result<Step> {
+        self.apply_checked(task, change, Vec::new(), writes, events, moved)
+            .await
+    }
+
+    /// `apply` with guard preconditions that are checked again inside the write transaction, so a
+    /// guard evaluated on the snapshot cannot be invalidated by a concurrent writer (design 57 4.2).
+    async fn apply_checked(
+        &self,
+        task: &TaskRow,
+        change: Option<StatusChange>,
+        preconditions: Vec<Precondition>,
+        writes: Vec<RowWrite>,
+        events: Vec<StepEvent>,
+        moved: (&str, &str),
+    ) -> Result<Step> {
         let records = self
             .ds
-            .commit_step(change.as_ref(), &writes, &events)
+            .commit_step_checked(change.as_ref(), &preconditions, &writes, &events)
             .await?;
         Ok(step_of(task, moved, &records))
     }
@@ -1232,11 +1252,15 @@ impl<'a> DocFlow<'a> {
         if let Some(option_text) = &chosen {
             plan_values.push(("chosen_option", text(option_text)));
         }
+        // The plan must still be the submitted one the guards saw; a plan that was rejected or
+        // superseded meanwhile fails the step with `E_CONFLICT`.
         let writes = vec![
-            RowWrite::Update {
+            RowWrite::UpdateOneWhere {
                 table: "doc_task_plans",
-                key: "id",
-                key_value: text(&plan.id),
+                filters: vec![
+                    ("id", text(&plan.id)),
+                    ("status", text(PlanStatus::Submitted.as_str())),
+                ],
                 values: plan_values,
             },
             RowWrite::Insert {
@@ -1314,10 +1338,12 @@ impl<'a> DocFlow<'a> {
                 "",
             ),
         ];
-        let writes = vec![RowWrite::Update {
+        let writes = vec![RowWrite::UpdateOneWhere {
             table: "doc_task_plans",
-            key: "id",
-            key_value: text(&plan.id),
+            filters: vec![
+                ("id", text(&plan.id)),
+                ("status", text(PlanStatus::Submitted.as_str())),
+            ],
             values: vec![("status", text(PlanStatus::Superseded.as_str()))],
         }];
         let change = StatusChange {
@@ -1377,10 +1403,12 @@ impl<'a> DocFlow<'a> {
             json!({"reason": reason}),
         );
         let writes = vec![
-            RowWrite::Update {
+            RowWrite::UpdateOneWhere {
                 table: "doc_task_plans",
-                key: "id",
-                key_value: text(&plan.id),
+                filters: vec![
+                    ("id", text(&plan.id)),
+                    ("status", text(PlanStatus::Submitted.as_str())),
+                ],
                 values: vec![
                     ("status", text(PlanStatus::Rejected.as_str())),
                     ("decided_at", text(&created)),
@@ -1757,9 +1785,13 @@ impl<'a> DocFlow<'a> {
             from,
             to,
         };
-        self.apply(
+        let no_applying = Precondition::NoApplyingPlan {
+            task_id: task.id.clone(),
+        };
+        self.apply_checked(
             &task,
             Some(change),
+            vec![no_applying],
             writes,
             vec![event],
             (from.as_str(), to.as_str()),
@@ -1830,9 +1862,13 @@ impl<'a> DocFlow<'a> {
             from,
             to,
         };
-        self.apply(
+        let no_applying = Precondition::NoApplyingPlan {
+            task_id: task.id.clone(),
+        };
+        self.apply_checked(
             &task,
             Some(change),
+            vec![no_applying],
             writes,
             vec![event],
             (from.as_str(), to.as_str()),
@@ -2060,7 +2096,14 @@ impl<'a> DocFlow<'a> {
                 ("created_at", text(&stamp)),
             ],
         }];
-        self.apply(&task, None, writes, vec![event], ("", "")).await
+        // The cycle check ran on the snapshot; it runs again on the stored edges in the write
+        // transaction, so two concurrent additions cannot close a cycle together.
+        let acyclic = Precondition::NoDependencyPath {
+            from: target.id.clone(),
+            to: task.id.clone(),
+        };
+        self.apply_checked(&task, None, vec![acyclic], writes, vec![event], ("", ""))
+            .await
     }
 
     /// Removes a dependency. Human only.

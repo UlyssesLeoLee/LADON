@@ -15,7 +15,8 @@ use crate::doctask_outline::{
 };
 use crate::doctask_service::Caller;
 use crate::doctask_store::{
-    AnchorFingerprint, AnchorRecord, DocStore, LineageRow, NewEvent, RowWrite, StepEvent, TaskRow,
+    AnchorFingerprint, AnchorRecord, DocStore, LineageRow, NewEvent, Precondition, RowWrite,
+    StepEvent, TaskRow,
 };
 use crate::engine::Engine;
 use crate::model::{FileRecord, VersionRecord};
@@ -100,7 +101,7 @@ impl<'a> Reconciler<'a> {
     pub async fn open(engine: &'a Engine, caller: Caller) -> Result<Reconciler<'a>> {
         engine.store.ensure_schema(false).await?;
         let ds = DocStore::new(engine.store.clone());
-        ds.backfill().await?;
+        ds.backfill_if_needed().await?;
         Ok(Reconciler { engine, ds, caller })
     }
 
@@ -217,7 +218,10 @@ impl<'a> Reconciler<'a> {
                 ("updated_at", text(&now())),
             ],
         }];
-        let records = self.ds.commit_step(None, &writes, &[step(event)]).await?;
+        let records = self
+            .ds
+            .commit_step_checked(None, &[anchor_unchanged(&anchor)], &writes, &[step(event)])
+            .await?;
         Ok(AnchorStep {
             anchor_id: anchor.id,
             state: anchor.state,
@@ -280,7 +284,10 @@ impl<'a> Reconciler<'a> {
             key_value: text(&anchor.id),
             values: fingerprint_values(&fingerprint, "relocated", &latest.id, &latest.id),
         }];
-        let records = self.ds.commit_step(None, &writes, &[step(event)]).await?;
+        let records = self
+            .ds
+            .commit_step_checked(None, &[anchor_unchanged(&anchor)], &writes, &[step(event)])
+            .await?;
         Ok(AnchorStep {
             anchor_id: anchor.id,
             state: AnchorState::Relocated.as_str().to_string(),
@@ -377,7 +384,17 @@ impl<'a> Reconciler<'a> {
             key_value: text(&task.id),
             values: vec![("anchor_id", text(&new_anchor))],
         }];
-        let records = self.ds.commit_step(None, &writes, &[step(event)]).await?;
+        let still_pinned = Precondition::RowExists {
+            table: "doc_task_meta",
+            filters: vec![("task_id", text(&task.id)), ("anchor_id", text(&anchor.id))],
+            code: ErrorCode::StaleSubject,
+            message: STALE_MESSAGE,
+            hint: STALE_HINT,
+        };
+        let records = self
+            .ds
+            .commit_step_checked(None, &[still_pinned], &writes, &[step(event)])
+            .await?;
         Ok(AnchorStep {
             anchor_id: new_anchor,
             state,
@@ -538,7 +555,17 @@ impl<'a> Reconciler<'a> {
                 ("decided_at", text(&decided)),
             ],
         }];
-        self.ds.commit_step(None, &writes, &[step(event)]).await?;
+        // The state and uniqueness checks ran on a read outside the transaction; both run again
+        // on the stored rows before the write.
+        let conditions = [
+            lineage_proposed(&row.id, "只能确认待确认的候选"),
+            Precondition::LineageNotConfirmed {
+                old_file_id: row.old_file_id.clone(),
+            },
+        ];
+        self.ds
+            .commit_step_checked(None, &conditions, &writes, &[step(event)])
+            .await?;
         Ok(LineageRow {
             state: LineageState::Confirmed.as_str().to_string(),
             decided_by: self.caller.name.clone(),
@@ -577,7 +604,10 @@ impl<'a> Reconciler<'a> {
                 ("decided_at", text(&decided)),
             ],
         }];
-        self.ds.commit_step(None, &writes, &[step(event)]).await?;
+        let conditions = [lineage_proposed(&row.id, "只能拒绝待确认的候选")];
+        self.ds
+            .commit_step_checked(None, &conditions, &writes, &[step(event)])
+            .await?;
         Ok(LineageRow {
             state: LineageState::Rejected.as_str().to_string(),
             decided_by: self.caller.name.clone(),
@@ -1005,13 +1035,31 @@ async fn write_assessment(
         claimed_session: String::new(),
         payload_json: payload.to_string(),
     };
-    let writes = [RowWrite::Update {
+    // Compare-and-set on the values the assessment started from. A concurrent reconciliation or
+    // owner decision that changed the anchor wins; this assessment is dropped, and the next
+    // reconciliation assesses the stored anchor again.
+    let writes = [RowWrite::UpdateOneWhere {
         table: "doc_anchors",
-        key: "id",
-        key_value: text(&anchor.id),
+        filters: vec![
+            ("id", text(&anchor.id)),
+            ("state", text(&anchor.state)),
+            ("current_version_id", text(&anchor.current_version_id)),
+            ("current_key", text(&anchor.current_key)),
+            ("current_hash", text(&anchor.current_hash)),
+        ],
         values,
     }];
-    let records = ds.commit_step(None, &writes, &[step(event)]).await?;
+    let records = match ds.commit_step(None, &writes, &[step(event)]).await {
+        Ok(records) => records,
+        Err(err)
+            if err
+                .downcast_ref::<DocError>()
+                .is_some_and(|doc| doc.code == ErrorCode::Conflict) =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(err),
+    };
     let seq = records.first().map(|record| record.seq).unwrap_or_default();
     Ok(Some(AnchorChange {
         anchor_id: anchor.id.clone(),
@@ -1128,6 +1176,41 @@ fn fail(code: ErrorCode, message: &str, hint: &str) -> anyhow::Error {
     DocError::new(code, message, hint).into()
 }
 
+const STALE_MESSAGE: &str = "展示后主体已变化";
+const STALE_HINT: &str = "重新展示后再确认";
+
+/// The anchor still has the state and current values that an owner decision was checked on;
+/// `E_STALE_SUBJECT` otherwise.
+fn anchor_unchanged(anchor: &AnchorRecord) -> Precondition {
+    Precondition::RowExists {
+        table: "doc_anchors",
+        filters: vec![
+            ("id", text(&anchor.id)),
+            ("state", text(&anchor.state)),
+            ("current_version_id", text(&anchor.current_version_id)),
+            ("current_key", text(&anchor.current_key)),
+            ("current_hash", text(&anchor.current_hash)),
+        ],
+        code: ErrorCode::StaleSubject,
+        message: STALE_MESSAGE,
+        hint: STALE_HINT,
+    }
+}
+
+/// The lineage row is still `proposed`; `E_GUARD_FAILED` otherwise.
+fn lineage_proposed(id: &str, hint: &'static str) -> Precondition {
+    Precondition::RowExists {
+        table: "doc_file_lineage",
+        filters: vec![
+            ("id", text(id)),
+            ("state", text(LineageState::Proposed.as_str())),
+        ],
+        code: ErrorCode::GuardFailed,
+        message: "谱系候选不是待确认状态",
+        hint,
+    }
+}
+
 fn not_found() -> anyhow::Error {
     fail(
         ErrorCode::NotFound,
@@ -1137,11 +1220,7 @@ fn not_found() -> anyhow::Error {
 }
 
 fn stale() -> anyhow::Error {
-    fail(
-        ErrorCode::StaleSubject,
-        "展示后主体已变化",
-        "重新展示后再确认",
-    )
+    fail(ErrorCode::StaleSubject, STALE_MESSAGE, STALE_HINT)
 }
 
 fn guard(message: &str, hint: &str) -> anyhow::Error {

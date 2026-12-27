@@ -62,6 +62,8 @@ Every clause of the WP07 acceptance column of `docs/05_operations/58_文档任�
 | Quotas and the rate window | TC-898 |
 | Inbox, schedule and verify as the owner and agent views | TC-886, TC-888, TC-889, TC-898, TC-899 |
 | `EditPlanSupport` rejected when not registered | TC-891 |
+| Guards re-checked inside the write transaction (design 57 4.2): a cancel or rework prepared before a plan became `applying` fails `E_GUARD_FAILED`; a dependency addition that would close a cycle with an edge committed meanwhile fails `E_DEP_CYCLE`; an approval of a plan rejected and replaced meanwhile fails the `submitted` filter with `E_CONFLICT`; rows and chain unchanged | `tests/it_doctask_concurrency.rs`: `it_049_stale_cancel_refuses_a_plan_that_started_applying`, `it_049_stale_dependency_addition_cannot_close_a_cycle`, `it_049_stale_approval_of_a_replaced_plan_conflicts` |
+| `expire_stale_plan` writes nothing when the latest plan is not stale; `approve` still runs afterwards | `it_049_expire_stale_plan_writes_nothing_for_a_current_plan` |
 
 ## Boundary & Failure Cases
 

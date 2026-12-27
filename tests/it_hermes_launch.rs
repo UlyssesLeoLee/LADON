@@ -16,9 +16,9 @@ use ladon_explorer::{
     entry::{Cli, Command},
     hermes::{
         build_print_config_text, check_cmd_arg_safety, check_resume_eligibility, launch_hermes,
-        resolve_launcher, run_doctor, session_status_rows, CapturedOutput, ConsentPrompt,
-        ConsolePresence, HermesSettings, HermesTrust, LaunchOptions, LauncherResolution,
-        ProcessRunner, ResumeDecision, SpawnSpec, FORBIDDEN_HERMES_ENVS,
+        run_doctor, session_status_rows, CapturedOutput, ConsentPrompt, ConsolePresence,
+        HermesSettings, HermesTrust, LaunchOptions, ProcessRunner, ResumeDecision, SpawnSpec,
+        FORBIDDEN_HERMES_ENVS,
     },
     policy,
     winconsole::ConsoleKind,
@@ -707,8 +707,11 @@ async fn tc981_doctor_print_config_and_status_reports() {
     assert!(rows[0].unended);
 
     // Real CLI binary dispatch for `ladon hermes print-config` and `ladon hermes status --json`.
+    // The settings folder is named explicitly: `LOCALAPPDATA` exists only on Windows, and the
+    // test must not read the settings of the user running it.
     let out_pc = StdCommand::new(ladon_bin())
         .args(["--root", engine.root.to_str().unwrap(), "hermes", "print-config"])
+        .env("LADON_SETTINGS_DIR", &settings_dir)
         .output()
         .expect("run ladon hermes print-config");
     assert!(out_pc.status.success(), "stderr={}", String::from_utf8_lossy(&out_pc.stderr));
@@ -723,6 +726,7 @@ async fn tc981_doctor_print_config_and_status_reports() {
             "status",
             "--json",
         ])
+        .env("LADON_SETTINGS_DIR", &settings_dir)
         .output()
         .expect("run ladon hermes status --json");
     assert!(out_st.status.success());
@@ -992,22 +996,28 @@ async fn tc984_path_pathext_and_pre_set_hermes_managed_dir_refusal() {
     fs::create_dir_all(&dir2).unwrap();
     let h1 = make_launcher_file(&dir1, "hermes.cmd");
 
-    let env1 = vec![
-        ("PATH".to_string(), format!("{};{}", dir1.display(), dir2.display())),
-        ("PATHEXT".to_string(), ".COM;.EXE;.CMD".to_string()),
-    ];
-    assert_eq!(
-        resolve_launcher(None, &HermesSettings::default(), &env1).unwrap(),
-        LauncherResolution::Unique(h1.clone())
-    );
+    // `;`-separated PATH entries with PATHEXT suffixes are the Windows lookup; other systems
+    // search for a bare `hermes` with their own separator, so this part runs on Windows only.
+    #[cfg(windows)]
+    {
+        use ladon_explorer::hermes::{resolve_launcher, LauncherResolution};
+        let env1 = vec![
+            ("PATH".to_string(), format!("{};{}", dir1.display(), dir2.display())),
+            ("PATHEXT".to_string(), ".COM;.EXE;.CMD".to_string()),
+        ];
+        assert_eq!(
+            resolve_launcher(None, &HermesSettings::default(), &env1).unwrap(),
+            LauncherResolution::Unique(h1.clone())
+        );
 
-    let h2 = make_launcher_file(&dir2, "hermes.exe");
-    match resolve_launcher(None, &HermesSettings::default(), &env1).unwrap() {
-        LauncherResolution::Ambiguous(list) => {
-            assert!(list.contains(&h1));
-            assert!(list.contains(&h2));
+        let h2 = make_launcher_file(&dir2, "hermes.exe");
+        match resolve_launcher(None, &HermesSettings::default(), &env1).unwrap() {
+            LauncherResolution::Ambiguous(list) => {
+                assert!(list.contains(&h1));
+                assert!(list.contains(&h2));
+            }
+            other => panic!("expected Ambiguous resolution, got {other:?}"),
         }
-        other => panic!("expected Ambiguous resolution, got {other:?}"),
     }
 
     // Pre-set `HERMES_MANAGED_DIR` fails cleanly before launch.
@@ -1036,4 +1046,61 @@ async fn tc984_path_pathext_and_pre_set_hermes_managed_dir_refusal() {
     let msg = format!("{err:#}");
     assert!(msg.contains("HERMES_MANAGED_DIR"), "{msg}");
     assert!(ErrorCode::PolicyDenied == ErrorCode::PolicyDenied);
+}
+
+/// A Hermes process that cannot be started still ends its session: the start error is returned,
+/// and the session row gets `ended_at` with no exit code plus a `dt.session.ended` event whose
+/// outcome is `spawn_error`.
+#[tokio::test]
+async fn launch_spawn_failure_still_ends_the_session() {
+    let (tmp, engine) = baselined_workspace().await;
+    let settings_dir = tmp.path().join("settings");
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&settings_dir).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    let launcher = make_launcher_file(&bin_dir, "fake-hermes.cmd");
+    let opts = LaunchOptions {
+        cli_hermes: Some(launcher),
+        ladon_exe_override: Some(ladon_bin()),
+        settings_dir_override: Some(settings_dir.clone()),
+        env_override: Some(base_env_with_secrets(&settings_dir)),
+        yes: true,
+        ..LaunchOptions::default()
+    };
+    let runner = RecordingRunner {
+        hook: Some(Arc::new(|_spec: &SpawnSpec| {
+            Err(anyhow::anyhow!("fake spawn failure"))
+        })),
+        ..RecordingRunner::default()
+    };
+    let mut consent = RecordingConsent::new(&[]);
+    let mut out = String::new();
+    let err = launch_hermes(
+        &engine,
+        &opts,
+        &FixedPresence::real(),
+        &runner,
+        &mut consent,
+        &mut |s| out.push_str(s),
+    )
+    .await
+    .expect_err("a failed start is returned");
+    assert!(format!("{err:#}").contains("fake spawn failure"), "{err:#}");
+
+    let ds = DocStore::new(engine.store.clone());
+    let sessions = ds.agent_sessions().await.unwrap();
+    assert_eq!(sessions.len(), 1, "out={out}");
+    assert!(sessions[0].ended_at.is_some(), "the session is ended");
+    assert_eq!(sessions[0].exit_code, None);
+    let ended: Vec<_> = ds
+        .events()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "dt.session.ended" && e.subject_id == sessions[0].launch_id)
+        .collect();
+    assert_eq!(ended.len(), 1);
+    let payload: Value = serde_json::from_str(&ended[0].payload_json).unwrap();
+    assert_eq!(payload["outcome"], "spawn_error");
+    assert!(payload["exit_code"].is_null());
 }

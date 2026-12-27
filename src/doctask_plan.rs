@@ -739,6 +739,42 @@ fn find_human_task<'a>(tasks: &'a [TaskRow], handle: &str) -> Result<&'a TaskRow
     Ok(matches[0])
 }
 
+/// The latest plan of `task_id` among `plan_details`, when it can be applied to its file: it
+/// must exist (`E_NOT_FOUND`), carry an edit (`E_INVALID_ARG` for analysis only), not be in an
+/// unfinished application (`E_TRANSITION_DENIED`, recover first) and be approved
+/// (`E_TRANSITION_DENIED`). The single source of these checks for [`apply_plan`] and the
+/// console preview of `doc apply`.
+pub fn applicable_plan(plan_details: Vec<PlanDetail>, task_id: &str) -> Result<PlanDetail> {
+    let plan_detail = plan_details
+        .into_iter()
+        .filter(|p| p.record.task_id == task_id)
+        .max_by_key(|p| p.record.plan_no)
+        .ok_or_else(|| doc_err(ErrorCode::NotFound, "任务没有方案", "先提交并批准方案"))?;
+    let plan = &plan_detail.record;
+    if plan.edit_kind == EditKind::AnalysisOnly {
+        return Err(doc_err(
+            ErrorCode::InvalidArg,
+            "只分析方案无需应用到文件",
+            "完成工作后直接报告验证",
+        ));
+    }
+    if plan.status == PlanStatus::Applying {
+        return Err(doc_err(
+            ErrorCode::TransitionDenied,
+            "该方案处于未完成的应用状态（applying）",
+            "先运行 doc recover 收敛状态",
+        ));
+    }
+    if plan.status != PlanStatus::Approved {
+        return Err(doc_err(
+            ErrorCode::TransitionDenied,
+            "只能应用已批准（approved）的最新方案",
+            "等待方案批准或退回分析后重新提交",
+        ));
+    }
+    Ok(plan_detail)
+}
+
 /// Applies the approved edit plan of `handle` (`A1`–`A4`, design section 8.3). Human only.
 pub async fn apply_plan(
     engine: &Engine,
@@ -801,34 +837,8 @@ pub async fn apply_plan_with_hook(
         ));
     }
 
-    let plan_details = ds.plan_details().await?;
-    let plan_detail = plan_details
-        .into_iter()
-        .filter(|p| p.record.task_id == task.id)
-        .max_by_key(|p| p.record.plan_no)
-        .ok_or_else(|| doc_err(ErrorCode::NotFound, "任务没有方案", "先提交并批准方案"))?;
+    let plan_detail = applicable_plan(ds.plan_details().await?, &task.id)?;
     let plan = plan_detail.record.clone();
-    if plan.edit_kind == EditKind::AnalysisOnly {
-        return Err(doc_err(
-            ErrorCode::InvalidArg,
-            "只分析方案无需应用到文件",
-            "完成工作后直接报告验证",
-        ));
-    }
-    if plan.status == PlanStatus::Applying {
-        return Err(doc_err(
-            ErrorCode::TransitionDenied,
-            "该方案处于未完成的应用状态（applying）",
-            "先运行 doc recover 收敛状态",
-        ));
-    }
-    if plan.status != PlanStatus::Approved {
-        return Err(doc_err(
-            ErrorCode::TransitionDenied,
-            "只能应用已批准（approved）的最新方案",
-            "等待方案批准或退回分析后重新提交",
-        ));
-    }
     if let Some(expected) = expected_plan_hash {
         if expected != plan.plan_hash {
             return Err(doc_err(
@@ -1722,5 +1732,80 @@ mod tests {
         assert!(reason.starts_with("[T-12] 方案1 批准人 alice: "));
         let tail = reason.split(": ").nth(1).unwrap();
         assert_eq!(tail.chars().count(), LEDGER_SUMMARY_LIMIT_CHARS);
+    }
+
+    fn plan_detail(task_id: &str, plan_no: i64, kind: EditKind, status: PlanStatus) -> PlanDetail {
+        PlanDetail {
+            record: PlanRecord {
+                id: format!("{task_id}-{plan_no}"),
+                task_id: task_id.to_string(),
+                plan_no,
+                summary: String::new(),
+                rationale: String::new(),
+                impact: String::new(),
+                risk: crate::doctask_model::Risk::Medium,
+                options: Vec::new(),
+                chosen_option: String::new(),
+                edit_kind: kind,
+                target_file_id: String::new(),
+                target_section: String::new(),
+                new_text: String::new(),
+                expected_version_id: String::new(),
+                expected_hash: String::new(),
+                result_hash: String::new(),
+                plan_hash: String::new(),
+                status,
+                submitted_by_kind: ActorKind::Human,
+                created_at: String::new(),
+            },
+            submitted_by: String::new(),
+            session: String::new(),
+            reads_json: String::new(),
+            applied_version_id: String::new(),
+        }
+    }
+
+    fn refusal(result: Result<PlanDetail>) -> (ErrorCode, String) {
+        let err = result.expect_err("refused");
+        let doc = err.downcast_ref::<DocError>().expect("a DocError");
+        (doc.code, doc.message_zh.clone())
+    }
+
+    #[test]
+    fn applicable_plan_is_the_single_apply_check() {
+        let edit = EditKind::ReplaceSection;
+        let picked = applicable_plan(
+            vec![
+                plan_detail("t1", 1, edit, PlanStatus::Rejected),
+                plan_detail("t1", 2, edit, PlanStatus::Approved),
+                plan_detail("t2", 3, edit, PlanStatus::Submitted),
+            ],
+            "t1",
+        )
+        .expect("the latest approved edit plan");
+        assert_eq!(picked.record.plan_no, 2);
+
+        let (code, _) = refusal(applicable_plan(Vec::new(), "t1"));
+        assert_eq!(code, ErrorCode::NotFound);
+        let (code, message) = refusal(applicable_plan(
+            vec![plan_detail("t1", 1, EditKind::AnalysisOnly, PlanStatus::Approved)],
+            "t1",
+        ));
+        assert_eq!((code, message.as_str()), (ErrorCode::InvalidArg, "只分析方案无需应用到文件"));
+        let (code, message) = refusal(applicable_plan(
+            vec![plan_detail("t1", 1, edit, PlanStatus::Applying)],
+            "t1",
+        ));
+        assert_eq!(code, ErrorCode::TransitionDenied);
+        assert!(message.contains("applying"), "{message}");
+        let (code, message) = refusal(applicable_plan(
+            vec![
+                plan_detail("t1", 1, edit, PlanStatus::Approved),
+                plan_detail("t1", 2, edit, PlanStatus::Submitted),
+            ],
+            "t1",
+        ));
+        assert_eq!(code, ErrorCode::TransitionDenied);
+        assert!(message.contains("approved"), "{message}");
     }
 }

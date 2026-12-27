@@ -13,13 +13,16 @@ pub struct HistoryView {pub file_ref:String,pub versions:Vec<VersionRecord>,pub 
 #[derive(Debug, Serialize)]
 pub struct ApiCapability {pub name:&'static str,pub status:&'static str,pub requires_approval:bool}
 
+/// Capability manifest. `implemented`: reachable through the CLI agent commands; `cli-implemented`: a CLI command
+/// covers it; `library`: an `AgentApi` method exists but no CLI or MCP command exposes it; `not_exposed`: no
+/// agent-facing entry point exists; `design-only`: planned.
 pub fn capabilities()->Vec<ApiCapability>{
     [
         ("folders.list","implemented",false),
-        ("files.read","implemented",false),
-        ("files.grep","implemented",false),
-        ("files.ref.resolve","implemented",false),
-        ("files.history","implemented",false),
+        ("files.read","library",false),
+        ("files.grep","library",false),
+        ("files.ref.resolve","not_exposed",false),
+        ("files.history","library",false),
         ("files.diff","cli-implemented",false),
         ("files.tags.list","cli-implemented",false),
         ("files.tags.batch","cli-implemented",true),
@@ -132,6 +135,19 @@ impl<'a> AgentApi<'a>{
         assert!(names.iter().any(|x| x.name == "files.tags.batch" && x.requires_approval));
     }
 
+    #[test]
+    fn ut_agent_capability_manifest_is_honest_about_exposure() {
+        let status = |name: &str| capabilities().into_iter().find(|x| x.name == name).map(|x| x.status);
+        // Reachable only as `AgentApi` methods, not from the CLI or MCP.
+        assert_eq!(status("files.read"), Some("library"));
+        assert_eq!(status("files.grep"), Some("library"));
+        assert_eq!(status("files.history"), Some("library"));
+        assert_eq!(status("files.ref.resolve"), Some("not_exposed"));
+        // Exposed through `agent-list` and `ignore-check`.
+        assert_eq!(status("folders.list"), Some("implemented"));
+        assert_eq!(status("files.ignore.check"), Some("implemented"));
+    }
+
     #[tokio::test]
     async fn ut_agent_list_folder_basic() {
         let (tmp, engine) = test_engine().await;
@@ -182,13 +198,17 @@ impl<'a> AgentApi<'a>{
         let api = AgentApi { engine: &engine };
         let root = tmp.path().join("root");
         std::fs::create_dir_all(&root).unwrap();
-        let outside = tmp.path().join("outside");
-        std::fs::create_dir_all(&outside).unwrap();
+        // The workspace root is `tmp` itself, so the target lives in a separate temporary folder.
+        let elsewhere = TempDir::new().unwrap();
+        let outside = elsewhere.path().join("outside");
+        std::fs::create_dir_all(outside.join("inner")).unwrap();
         #[cfg(unix)]
         {
+            // A symlink named directly is refused as a symlink (see the test above). A folder reached
+            // through a linked parent is not a symlink itself, so the escape check must refuse it.
             std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
-            let err = api.list_folder(Path::new("root/escape"), 10).await.unwrap_err();
-            assert!(err.to_string().contains("escapes"));
+            let err = api.list_folder(Path::new("root/escape/inner"), 10).await.unwrap_err();
+            assert!(err.to_string().contains("escapes"), "{err}");
         }
     }
 

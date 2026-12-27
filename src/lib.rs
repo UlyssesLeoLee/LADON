@@ -13,6 +13,7 @@ pub mod search;
 pub mod store;
 pub mod tagging;
 pub mod workspace;
+pub mod queue;
 
 pub mod shell;
 pub mod auth;
@@ -20,6 +21,8 @@ pub mod agent_api;
 
 // V1.3 additions: verified archival journal, deterministic policies, adaptive layout, grounded suggestions.
 pub mod storage_rules;
+pub mod app_settings;
+pub mod folder_policy;
 pub mod cloud_journal;
 pub mod ui_layout;
 pub mod emergence;
@@ -74,9 +77,11 @@ pub mod hermes;
 
 // File discovery: hybrid semantic+lexical search, HNSW vector index, BM25 lexical index,
 // ONNX embeddings, cross-encoder reranking, A2A protocol, and MCP tools.
+#[cfg(feature = "onnx")]
 pub mod mcp_file_discovery;
 
 // File discovery MCP server: JSON-RPC 2.0 over stdio with the 7 file discovery tools.
+#[cfg(feature = "onnx")]
 pub mod mcp_file_discovery_mcp;
 
 // Interactive and scripted `ladon console`: shared command registry, aliases, inbox, Hermes

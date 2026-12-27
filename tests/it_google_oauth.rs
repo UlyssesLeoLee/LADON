@@ -61,7 +61,8 @@ fn tc803_authorization_url_parameters() {
     let url = google_oauth::authorization_url(&client, "http://127.0.0.1:5000/", "CHAL", "STATE");
     let expected = "https://accounts.google.com/o/oauth2/v2/auth?client_id=id.apps\
         &redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2F&response_type=code\
-        &scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file&code_challenge=CHAL\
+        &scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.file%20https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.appdata\
+        &code_challenge=CHAL\
         &code_challenge_method=S256&state=STATE&access_type=offline&prompt=consent";
     assert_eq!(url, expected);
     assert!(!url.contains("client_secret"));

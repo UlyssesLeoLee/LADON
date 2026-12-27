@@ -11,7 +11,8 @@ use crate::{
     model::FileRecord,
     nema,
     policy::{self, is_root_rule_event, needs_full_scan},
-    provider::provider_from_env,
+    folder_policy,
+    provider::{provider_for_policy, provider_from_env},
     search, shell,
     shell::ShellResult,
     tagging,
@@ -142,6 +143,9 @@ pub enum Command {
         provider: Option<String>,
         #[arg(long)]
         destination: Option<PathBuf>,
+        /// Actor recorded on the version the restore creates.
+        #[arg(long, default_value = "human")]
+        actor: String,
     },
     Archive {
         version_id: String,
@@ -398,6 +402,7 @@ pub async fn run<H: Host>(cli: Cli, host: &H) -> Result<()> {
         Command::ShellMenu { file } => shell_menu(host, &root, &file),
         Command::ShellHostInternal { file } => shell_host_internal(host, &root, &file).await,
         Command::Init => {
+            folder_policy::prepare_new_workspace(&root, host.settings_dir().as_deref())?;
             let engine = Engine::init(&root).await?;
             println!("Initialized: {}", engine.root.display());
             Ok(())
@@ -474,8 +479,19 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
             let record = resolve_record(engine, &file).await?;
             let valid = engine.store.verify_chain(&record.id).await?;
             println!("event chain {}", if valid { "VALID" } else { "BROKEN" });
+            // The stored content is checked too; a healthy file prints only the chain line.
+            let content = engine.verify_content(&record.id).await?;
+            for number in &content.mismatched {
+                println!("content MISMATCH: version {number} does not hash to its recorded content hash");
+            }
+            for number in &content.missing {
+                println!("content MISSING: version {number} is neither in the local store nor archived");
+            }
             if !valid {
                 bail!("history chain damaged");
+            }
+            if !content.is_intact() {
+                bail!("stored content damaged");
             }
         }
         Command::Diff { from, to } => {
@@ -583,19 +599,33 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
                 return Err(Reported { code }.into());
             }
         }
-        Command::Plan { version_id } => println!("{}", engine.restore_plan(&version_id).await?),
+        Command::Plan { version_id } => {
+            let plan = engine.restore_plan(&version_id).await?;
+            let sections_text = if plan.changed_sections.is_empty() { "—".to_string() } else { plan.changed_sections.join(", ") };
+            let auth_text = if plan.authorization_valid { "Valid" } else { "Invalid" };
+            println!("RESTORE PLAN: {} -> {}", plan.file_path, plan.target_version);
+            println!("Current version: {}, Target version: {}", plan.current_version, plan.target_version);
+            println!("Target exists: {}", plan.target_exists);
+            println!("Hash changed: {}", plan.hash_changed);
+            println!("Changed sections: {}", sections_text);
+            println!("Authorization: {}", auth_text);
+            if let Some(msg) = plan.authorization_message {
+                println!("Authorization message: {}", msg);
+            }
+        }
         Command::Restore {
             version_id,
             approve,
             provider,
             destination,
+            actor,
         } => {
             let adapter = match provider {
                 Some(provider) => Some(provider_from_env(&provider, destination.as_deref())?),
                 None => None,
             };
             let object = engine
-                .restore(&version_id, approve, adapter.as_deref())
+                .restore_as(&version_id, approve, adapter.as_deref(), &actor)
                 .await?;
             println!("{}", serde_json::to_string_pretty(&object)?);
         }
@@ -605,7 +635,8 @@ async fn command<H: Host>(host: &H, engine: &Engine, cmd: Command) -> Result<()>
             destination,
             evict_local,
         } => {
-            let adapter = provider_from_env(&provider, destination.as_deref())?;
+            let policy = folder_policy::load(&engine.root)?;
+            let adapter = provider_for_policy(&provider, destination.as_deref(), policy.as_ref())?;
             let object = engine
                 .archive_version(&version_id, adapter.as_ref(), evict_local)
                 .await?;
@@ -1425,28 +1456,41 @@ mod tests {
         }
     }
 
+    /// Environment variable naming the file into which `tc996_child_echo` writes its argv.
+    const TC996_ECHO_OUT: &str = "LADON_TC996_ECHO_OUT";
+
+    /// Child half of tc996: when started by tc996, writes the arguments after `--` as UTF-8,
+    /// joined with `|`, to the file named by `LADON_TC996_ECHO_OUT`. Does nothing otherwise.
+    #[test]
+    fn tc996_child_echo() {
+        let Some(out) = std::env::var_os(TC996_ECHO_OUT) else {
+            return;
+        };
+        let args: Vec<String> = std::env::args()
+            .skip_while(|arg| arg != "--")
+            .skip(1)
+            .collect();
+        fs::write(out, args.join("|")).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn tc996_windows_child_process_echoes_metacharacter_args_and_console_open() {
+        // The child is this test binary itself, so neither an external interpreter nor the
+        // console code page takes part: argv crosses CreateProcessW and comes back as UTF-8.
         let special = r"docs\合同 & ^%TEMP% (1).md";
-        let out = std::process::Command::new("python")
-            .args([
-                "-c",
-                "import sys; print('|'.join(sys.argv[1:]))",
-                "--root",
-                r"D:\ws & ^%PATH%",
-                "console",
-                "--open",
-                special,
-            ])
-            // Force UTF-8 stdio so the child can echo non-ASCII argv (合同) on
-            // runners whose default locale codepage (e.g. cp1252) cannot encode
-            // it; otherwise Python raises UnicodeEncodeError and exits non-zero.
-            .env("PYTHONIOENCODING", "utf-8")
-            .output()
-            .expect("spawn python child directly via CreateProcessW");
-        assert!(out.status.success());
-        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let dir = tempfile::tempdir().unwrap();
+        let out_file = dir.path().join("argv.txt");
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["entry::tests::tc996_child_echo", "--exact", "--test-threads=1", "--"])
+            .args(["--root", r"D:\ws & ^%PATH%", "console", "--open", special])
+            .env(TC996_ECHO_OUT, &out_file)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn the test binary directly via CreateProcessW");
+        assert!(status.success());
+        let line = fs::read_to_string(&out_file).expect("child wrote its argv");
         assert_eq!(line, format!(r"--root|D:\ws & ^%PATH%|console|--open|{special}"));
     }
 

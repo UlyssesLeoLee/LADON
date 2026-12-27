@@ -1101,6 +1101,14 @@ pub fn self_check_mcp_serve(
         ));
     }
     let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    evaluate_self_check(&lines, crate::doctask_mcp::TOOL_COUNT)
+}
+
+/// Judges the replies of the self-check: the `initialize` reply, the `tools/list` reply, which
+/// must list at least `expected_tools` tools, and the read call, which must be neither a
+/// JSON-RPC error nor a failed tool result (`isError`, or an envelope with `ok` false such as a
+/// refusal or `E_INTERNAL`). Returns the listed tool count.
+fn evaluate_self_check(lines: &[&str], expected_tools: usize) -> Result<usize> {
     if lines.len() < 3 {
         return Err(doc_err(
             ErrorCode::Internal,
@@ -1112,11 +1120,32 @@ pub fn self_check_mcp_serve(
     let tool_count = list_msg["result"]["tools"]
         .as_array()
         .map_or(0, |a| a.len());
+    if tool_count == 0 || tool_count < expected_tools {
+        return Err(doc_err(
+            ErrorCode::Internal,
+            format!("mcp-serve 自检工具数不足: {tool_count}（应为 {expected_tools}）"),
+            "确认 ladon 可执行文件与当前版本一致",
+        ));
+    }
     let call_msg: Value = serde_json::from_str(lines[2])?;
     if call_msg.get("error").is_some() {
         return Err(doc_err(
             ErrorCode::Internal,
             format!("mcp-serve 自检只读调用返回 JSON-RPC 错误: {}", call_msg["error"]),
+            "检查数据库与外传规则状态",
+        ));
+    }
+    let result = &call_msg["result"];
+    let envelope: Value = result["content"][0]["text"]
+        .as_str()
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(Value::Null);
+    let is_error = result["isError"].as_bool().unwrap_or(false);
+    if is_error || envelope["ok"].as_bool() != Some(true) {
+        let code = envelope["code"].as_str().unwrap_or("E_INTERNAL");
+        return Err(doc_err(
+            ErrorCode::Internal,
+            format!("mcp-serve 自检只读调用失败: {code}"),
             "检查数据库与外传规则状态",
         ));
     }
@@ -1213,6 +1242,58 @@ fn current_global_ignore(opts: &LaunchOptions, env: &[(String, String)]) -> Resu
 }
 
 /// Launches Hermes after executing preflight checks 1–9 (and 6a when `resume` is true).
+/// Writes the end of a session whose Hermes process could not be started: `ended_at` and the
+/// end fingerprint with a NULL exit code, and `dt.session.ended` with outcome `spawn_error`.
+async fn end_session_after_spawn_error(
+    engine: &Engine,
+    ds: &DocStore,
+    launch_id: &str,
+    slug: &str,
+    actor: &str,
+    global_ignore: Option<&Path>,
+    start_policy_fp: &str,
+) -> Result<()> {
+    let end_fp = compute_policy_fingerprint(engine, global_ignore)
+        .await
+        .unwrap_or_else(|_| start_policy_fp.to_string());
+    let end_writes = vec![RowWrite::Update {
+        table: "doc_agent_sessions",
+        key: "launch_id",
+        key_value: SqlValue::Text(launch_id.to_string()),
+        values: vec![
+            ("ended_at", SqlValue::Text(Utc::now().to_rfc3339())),
+            ("exit_code", SqlValue::Null),
+            ("policy_fp", SqlValue::Text(end_fp.clone())),
+        ],
+    }];
+    let end_event = StepEvent {
+        id: Uuid::new_v4().to_string(),
+        event: NewEvent {
+            task_id: String::new(),
+            file_id: String::new(),
+            subject_kind: "session".to_string(),
+            subject_id: launch_id.to_string(),
+            kind: "dt.session.ended".to_string(),
+            from_status: String::new(),
+            to_status: String::new(),
+            actor: actor.to_string(),
+            actor_kind: ActorKind::Human,
+            session: String::new(),
+            claimed_session: String::new(),
+            payload_json: json!({
+                "launch_id": launch_id,
+                "hermes_slug": slug,
+                "exit_code": Value::Null,
+                "outcome": "spawn_error",
+                "policy_fp": end_fp,
+            })
+            .to_string(),
+        },
+    };
+    ds.commit_step(None, &end_writes, &[end_event]).await?;
+    Ok(())
+}
+
 pub async fn launch_hermes<P: ConsentPrompt>(
     engine: &Engine,
     opts: &LaunchOptions,
@@ -1470,9 +1551,28 @@ pub async fn launch_hermes<P: ConsentPrompt>(
         cwd,
         env: child_env,
     };
-    let exit_code = runner.run_interactive(&spec).await?;
+    let run = runner.run_interactive(&spec).await;
     let _ = saved_mode.restore();
     let _ = winconsole::prepare_console_output();
+    let exit_code = match run {
+        Ok(code) => code,
+        Err(err) => {
+            // The session started, so it is ended even when Hermes never ran: the record keeps
+            // no exit code and the event says the start failed. The start error is returned
+            // whether or not this write succeeds.
+            let _ = end_session_after_spawn_error(
+                engine,
+                &ds,
+                &launch_id,
+                &slug,
+                &opts.actor,
+                global_ignore.as_deref(),
+                &start_policy_fp,
+            )
+            .await;
+            return Err(err);
+        }
+    };
 
     // Update session end record, policy_fp, and dt.session.ended.
     let end_fp = compute_policy_fingerprint(engine, global_ignore.as_deref())
@@ -1970,6 +2070,29 @@ pub enum HermesCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Starts an interactive Hermes session for this workspace. Run it in a real console window:
+    /// the disclosure consent is asked there, on that window's input.
+    Launch {
+        /// Continue the most recent session instead of starting a new one.
+        #[arg(long)]
+        resume: bool,
+    },
+}
+
+/// Reads the disclosure consent from the console the process runs in. Only `y` or `yes` consents.
+struct StdinConsent;
+
+impl ConsentPrompt for StdinConsent {
+    fn confirm(&mut self, message: &str) -> bool {
+        use std::io::{BufRead, Write};
+        print!("{message}");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        match std::io::stdin().lock().read_line(&mut line) {
+            Ok(n) if n > 0 => matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+            _ => false,
+        }
+    }
 }
 
 /// Dispatches `ladon hermes <subcommand>` and returns the exit code (`0` or `4`).
@@ -2018,6 +2141,43 @@ pub async fn run_hermes_cmd(engine: &Engine, args: &HermesArgs) -> Result<i32> {
                 build_print_config_text(engine, &opts, &settings, global_ignore.as_deref(), &env)?;
             print!("{text}");
             Ok(0)
+        }
+        HermesCmd::Launch { resume } => {
+            let opts = LaunchOptions {
+                resume: *resume,
+                ..LaunchOptions::default()
+            };
+            let mut consent = StdinConsent;
+            let result = launch_hermes(
+                engine,
+                &opts,
+                &presence,
+                &runner,
+                &mut consent,
+                &mut |msg| println!("{msg}"),
+            )
+            .await;
+            match result {
+                Ok(outcome) => {
+                    println!("Hermes 已退出（代码 {}）。", outcome.exit_code);
+                    Ok(if outcome.exit_code == 0 { 0 } else { 4 })
+                }
+                Err(err) => {
+                    // This window is opened for the user: keep it open until they have read the error.
+                    println!("无法启动 Hermes：\n{err:#}");
+                    if format!("{err:#}").contains("E_SCHEMA_OUTDATED") {
+                        let root = engine.root.display().to_string();
+                        let root = root.strip_prefix(r"\\?\").unwrap_or(&root).trim_end_matches('\\');
+                        println!("请先在终端运行下面的命令升级此工作区的数据库，然后重试：");
+                        // A drive root keeps no trailing backslash inside quotes: it would escape the closing quote.
+                        println!("  ladon --root \"{root}{}\" doc migrate", if root.ends_with(':') { "/" } else { "" });
+                    }
+                    println!("按 Enter 关闭此窗口。");
+                    let mut line = String::new();
+                    let _ = std::io::stdin().read_line(&mut line);
+                    Ok(4)
+                }
+            }
         }
         HermesCmd::Status { json } => {
             let rows = session_status_rows(engine).await?;
@@ -2247,5 +2407,42 @@ mod tests {
         }
         // Snapshot stability check.
         assert_eq!(sha256_hex(INSTRUCTION_PROMPT.as_bytes()).len(), 64);
+    }
+
+    /// The self-check fails on a short tool list and on a failed read call, whether the failure
+    /// is a JSON-RPC error, `isError`, or a refusal envelope (`ok` false).
+    #[test]
+    fn self_check_rejects_failed_results_and_short_tool_lists() {
+        let init = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+        let tools = |n: usize| {
+            let list: Vec<Value> = (0..n).map(|i| json!({"name": format!("t{i}")})).collect();
+            json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": list}}).to_string()
+        };
+        let call = |body: Value, is_error: bool| {
+            let mut result = json!({"content": [{"type": "text", "text": body.to_string()}]});
+            if is_error {
+                result["isError"] = json!(true);
+            }
+            json!({"jsonrpc": "2.0", "id": 3, "result": result}).to_string()
+        };
+        let ok_call = call(json!({"ok": true, "data": {}}), false);
+        let full = tools(14);
+        assert_eq!(evaluate_self_check(&[init, &full, &ok_call], 14).unwrap(), 14);
+
+        for short in [tools(0), tools(13)] {
+            let err = evaluate_self_check(&[init, &short, &ok_call], 14).unwrap_err();
+            assert!(err.to_string().contains("工具数不足"), "{err}");
+        }
+        let refused = call(json!({"ok": false, "code": "E_POLICY_DENIED"}), false);
+        let err = evaluate_self_check(&[init, &full, &refused], 14).unwrap_err();
+        assert!(err.to_string().contains("E_POLICY_DENIED"), "{err}");
+        let internal = call(json!({"ok": false, "code": "E_INTERNAL"}), true);
+        let err = evaluate_self_check(&[init, &full, &internal], 14).unwrap_err();
+        assert!(err.to_string().contains("E_INTERNAL"), "{err}");
+        let flagged = call(json!({"ok": true}), true);
+        assert!(evaluate_self_check(&[init, &full, &flagged], 14).is_err());
+        let rpc_error = r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32602,"message":"x"}}"#;
+        assert!(evaluate_self_check(&[init, &full, rpc_error], 14).is_err());
+        assert!(evaluate_self_check(&[init, &full], 14).is_err());
     }
 }

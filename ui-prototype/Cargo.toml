@@ -1,8 +1,7 @@
 [package]
 name = "ladon-ui-prototype"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
-rust-version = "1.91"
 license = "AGPL-3.0"
 
 [lib]
@@ -39,6 +38,11 @@ required-features = ["kernel"]
 [[test]]
 name = "it_archive_nas"
 path = "tests/it_archive_nas.rs"
+required-features = ["kernel"]
+
+[[test]]
+name = "it_ui_actions"
+path = "tests/it_ui_actions.rs"
 required-features = ["kernel"]
 
 [dev-dependencies]

@@ -1,10 +1,8 @@
 use super::config::WatcherConfig;
 use anyhow::Result;
-use glob::Pattern;
 use ignore::WalkBuilder;
 use notify::{Config as NotifyConfig, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -18,10 +16,26 @@ pub enum FileEvent {
 
 pub struct FileWatcher {
     watcher: RecommendedWatcher,
-    tx: mpsc::UnboundedSender<FileEvent>,
     config: WatcherConfig,
     ignored_patterns: Vec<glob::Pattern>,
-    pending_events: Arc<Mutex<Vec<FileEvent>>>,
+    /// Watched root; patterns are matched against paths relative to it.
+    root: Option<PathBuf>,
+}
+
+/// True when `path` matches a configured pattern or is a hidden entry that is not watched.
+/// Patterns such as `target/**` are root-relative, so `path` is made relative to `root`
+/// first when it lies under it.
+pub(crate) fn is_ignored(path: &Path, root: Option<&Path>, patterns: &[glob::Pattern], watch_hidden: bool) -> bool {
+    let relative = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
+    let relative_str = relative.to_string_lossy();
+    if patterns.iter().any(|p| p.matches(&relative_str)) {
+        return true;
+    }
+    // Hidden check covers every component, so files inside a hidden directory are skipped too.
+    !watch_hidden
+        && relative
+            .components()
+            .any(|c| c.as_os_str().to_str().is_some_and(|n| n.starts_with('.') && n != "." && n != ".."))
 }
 
 impl FileWatcher {
@@ -34,11 +48,13 @@ impl FileWatcher {
             .filter_map(|p| glob::Pattern::new(p).ok())
             .collect();
 
-        let tx_clone = tx.clone();
         let watcher = RecommendedWatcher::new(
-            move |res: Result<Event, notify::Error>| {
-                if let Ok(event) = res {
-                    let _ = tx_clone.send(FileEvent::from_notify_event(event));
+            {
+                let tx = tx.clone();
+                move |res: Result<Event, notify::Error>| {
+                    if let Ok(event) = res {
+                        let _ = tx.send(FileEvent::from_notify_event(event));
+                    }
                 }
             },
             NotifyConfig::default().with_poll_interval(Duration::from_millis(100)),
@@ -47,10 +63,9 @@ impl FileWatcher {
         Ok((
             Self {
                 watcher,
-                tx,
                 config,
                 ignored_patterns,
-                pending_events: Arc::new(Mutex::new(Vec::new())),
+                root: None,
             },
             rx,
         ))
@@ -58,6 +73,7 @@ impl FileWatcher {
 
     pub fn watch(&mut self, path: &Path) -> Result<()> {
         self.watcher.watch(path, RecursiveMode::Recursive)?;
+        self.root = Some(path.to_path_buf());
         Ok(())
     }
 
@@ -67,23 +83,7 @@ impl FileWatcher {
     }
 
     pub fn should_ignore(&self, path: &Path) -> bool {
-        let path_str = path.to_string_lossy();
-        
-        for pattern in &self.ignored_patterns {
-            if pattern.matches(&path_str) {
-                return true;
-            }
-        }
-
-        if !self.config.watch_hidden {
-            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with('.') {
-                    return true;
-                }
-            }
-        }
-
-        false
+        is_ignored(path, self.root.as_deref(), &self.ignored_patterns, self.config.watch_hidden)
     }
 
     pub async fn run_debounced<F, Fut>(&self, mut handler: F) -> Result<()>
@@ -91,10 +91,12 @@ impl FileWatcher {
         F: FnMut(Vec<FileEvent>) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = Result<()>> + Send,
     {
-        let (tx, mut rx) = mpsc::unbounded_channel::<FileEvent>();
+        // Pre-existing gap: nothing feeds this channel, so the handler never sees events.
+        let (_tx, mut rx) = mpsc::unbounded_channel::<FileEvent>();
         let config = self.config.clone();
         let ignored_patterns = self.ignored_patterns.clone();
         let watch_hidden = self.config.watch_hidden;
+        let root = self.root.clone();
 
         tokio::spawn(async move {
             let mut buffer = Vec::new();
@@ -107,10 +109,7 @@ impl FileWatcher {
                     FileEvent::Renamed(_, p) => p,
                 };
 
-                let should_ignore = ignored_patterns.iter().any(|p| p.matches(&path.to_string_lossy()))
-                    || (!watch_hidden && path.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(false));
-
-                if !should_ignore {
+                if !is_ignored(path, root.as_deref(), &ignored_patterns, watch_hidden) {
                     buffer.push(event);
                 }
 
@@ -174,7 +173,7 @@ impl FileEvent {
 
 pub async fn scan_workspace(root: &Path, config: &WatcherConfig) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
-    let ignored_patterns: Vec<glob::Pattern> = config
+    let ignored_patterns: Vec<_> = config
         .ignored_patterns
         .iter()
         .filter_map(|p| glob::Pattern::new(p).ok())
@@ -191,18 +190,7 @@ pub async fn scan_workspace(root: &Path, config: &WatcherConfig) -> Result<Vec<P
         }
 
         let path = entry.path();
-        // Ignore patterns are workspace-relative globs; match them against the
-        // path relative to the scan root with forward slashes, not the absolute path.
-        let rel_str = path
-            .strip_prefix(root)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        let should_ignore = ignored_patterns.iter().any(|p| p.matches(&rel_str))
-            || (!config.watch_hidden && path.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with('.')).unwrap_or(false));
-
-        if !should_ignore {
+        if !is_ignored(path, Some(root), &ignored_patterns, config.watch_hidden) {
             files.push(path.to_path_buf());
         }
     }
@@ -242,5 +230,19 @@ mod tests {
         assert_eq!(files.len(), 2);
         assert!(files.iter().any(|p| p.ends_with("test.rs")));
         assert!(files.iter().any(|p| p.ends_with("test.txt")));
+    }
+
+    #[test]
+    fn is_ignored_matches_root_relative_patterns() {
+        let patterns: Vec<glob::Pattern> = WatcherConfig::default()
+            .ignored_patterns
+            .iter()
+            .map(|p| glob::Pattern::new(p).unwrap())
+            .collect();
+        let root = Path::new("/ws");
+        assert!(is_ignored(Path::new("/ws/target/debug/x"), Some(root), &patterns, false));
+        assert!(is_ignored(Path::new("/ws/.git/config"), Some(root), &patterns, false));
+        assert!(is_ignored(Path::new("/ws/sub/.hidden/a.rs"), Some(root), &patterns, false));
+        assert!(!is_ignored(Path::new("/ws/src/main.rs"), Some(root), &patterns, false));
     }
 }

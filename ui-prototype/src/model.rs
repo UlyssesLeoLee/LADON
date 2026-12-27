@@ -302,6 +302,19 @@ pub fn drive_rows(entries: &[(char, bool)]) -> Vec<DriveRow> {
         .collect()
 }
 
+/// Archive policy of the open workspace as one line of the settings page. `None` is a workspace
+/// from before the policy existed, which is not restricted.
+pub fn folder_policy_text(archive_mode: Option<&str>, allow_remote: bool) -> String {
+    let mode = match archive_mode {
+        None => return "当前工作区：没有归档策略（在该功能之前创建），归档不受限制。".to_string(),
+        Some("personal_app_data") => "个人应用数据",
+        Some("team_drive_folder") => "团队云盘文件夹",
+        Some(_) => "仅本地",
+    };
+    let remote = if allow_remote { "开" } else { "关" };
+    format!("当前工作区：{mode}，允许远程：{remote}。")
+}
+
 /// Status text of a drive row on the This PC page.
 pub fn drive_status_text(initialised: bool) -> &'static str {
     if initialised {
@@ -788,6 +801,18 @@ pub fn selection_after_refresh(rows: &[BrowseRow], selected_path: &str) -> Optio
 /// rows are compared.
 pub fn listing_changed(old: &[BrowseRow], new: &[BrowseRow]) -> bool {
     old != new
+}
+
+/// Positions in `rows` of the rows whose name contains `query`, ignoring case and surrounding
+/// spaces, in their listing order. An empty query keeps every row. The browse list shows these rows
+/// in this order, so a shown position maps back to a listing position through the result.
+pub fn filter_rows(rows: &[BrowseRow], query: &str) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    rows.iter()
+        .enumerate()
+        .filter(|(_, row)| needle.is_empty() || row.name.to_lowercase().contains(&needle))
+        .map(|(position, _)| position)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1549,4 +1574,70 @@ mod name_and_capacity_tests {
             assert!(message.contains(".LADONignore"), "message must name the rule file: {message}");
         }
     }
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    fn named(name: &str) -> BrowseRow {
+        BrowseRow {
+            name: name.to_string(),
+            relative_path: name.to_string(),
+            is_directory: false,
+            is_link: false,
+            size_text: String::new(),
+            modified_text: String::new(),
+            status_text: String::new(),
+            file_id: None,
+            tracked: false,
+            sensitive: false,
+            version_no: None,
+        }
+    }
+
+    #[test]
+    fn ut_ui_filter_01_empty_query_keeps_every_row_in_order() {
+        let rows = [named("a.txt"), named("B.md"), named("c")];
+        assert_eq!(filter_rows(&rows, ""), vec![0, 1, 2]);
+        assert_eq!(filter_rows(&rows, "   "), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn ut_ui_filter_02_matches_name_case_insensitively_and_keeps_listing_positions() {
+        let rows = [named("Report.TXT"), named("notes.md"), named("report-old.md")];
+        assert_eq!(filter_rows(&rows, "report"), vec![0, 2]);
+        assert_eq!(filter_rows(&rows, " NOTES "), vec![1]);
+        assert_eq!(filter_rows(&rows, "missing"), Vec::<usize>::new());
+    }
+}
+
+/// One file of a FileSpace snapshot, with the version it was taken at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSpaceRow {
+    pub path: String,
+    pub version: i64,
+    /// The first characters of the content hash, enough to tell two versions apart on screen.
+    pub hash_prefix: String,
+}
+
+/// One doc task as the task page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocTaskRow {
+    pub number: i64,
+    pub title: String,
+    pub status: String,
+    pub owner: String,
+    pub priority: i64,
+    /// The section of the document the task is anchored to.
+    pub section: String,
+}
+
+/// One doc annotation as the task page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocNoteRow {
+    pub number: i64,
+    pub author: String,
+    pub section: String,
+    pub text: String,
 }

@@ -1,5 +1,75 @@
 # LADON Explorer Change Log
 
+## 0.4.0 — 2026-12-24
+
+### 升级须知
+
+- **行为变化**：出厂默认值是“仅本地、允许远程：关”，因此新建的工作区默认不能归档，包括 `ladon archive --provider local` 和 NAS。需先修改默认值，或在设置页把默认值应用到当前工作区。已有工作区没有该文件，不受影响。
+- 使用 Hermes 与文档任务前，每个工作区（包括新建的）需要先运行一次 `ladon --root "<工作区路径>" doc migrate`。LADON 不会自动升级数据库；从 Hermes 启动失败时会显示这条命令。
+
+### 设置与归档
+
+- 新增设置页，取代原来的存储页：Agent API 能力列表（只读）、Google Drive 登录状态、NAS 文件夹、文件夹常规设置。旧的 `nas-folder.txt` 会自动导入一次。
+- 文件夹默认值生效：新建工作区（图形界面打开驱动器、`ladon init`）时，设置页的“文件夹常规设置”被复制到 `.ladon/folder_policy.json`，归档与备份队列上传按它放行或拒绝。
+- Google Drive 位置随归档方式确定：“个人应用数据”写入 appDataFolder；“团队云盘文件夹”写入 `LADON_GOOGLE_FOLDER_ID` 指定的文件夹，未设置时拒绝。
+- 图形界面归档到 Google Drive 时可使用 `ladon google-login` 保存的登录，不再只依赖环境变量中的令牌；缺少客户端 ID 时会明确提示。
+
+### 图形界面与 Hermes
+
+- FileSpace 页显示受跟踪文件的快照；文档任务页显示真实的任务与批注。
+- “生成变更计划”预览恢复到上一版本的差异，不写入文件；建议卡片使用本地标签规则。
+- 新增“在 Hermes 中打开”与命令 `ladon hermes launch [--resume]`：在新的控制台窗口中启动会话，并在那里询问披露同意。
+- 移除尚无后端的团队、成员、共享与账户入口。
+
+### 修复与测试
+
+- 文件发现（实验性，默认构建不含）：长度不同的向量相似度为 0，此前可能误报为 1。
+- 新增文件发现的公式测试与命令行端到端测试，以及设置、归档策略的集成测试。
+- 未验证：真实 Google Drive 账户的归档、真实 NAS、同意披露之后的 Hermes 会话；手工系统测试（ST）与用户验收测试（UAT）未执行。本版本为试用构建。
+
+## 0.3.0 — 2026-12-20
+
+从 `main` 发布（`fix/compile-errors` 合入）。0.2.0 试用构建于 2026-12-19 从 `dev` 线发布，本版本包含其全部功能，另加以下图形界面接入与构建、测试修复。`v0.1.0` 标签指向一条分叉分支上的提交 `62de15c`，没有对应的发布。
+
+### 图形界面
+
+- `ladon-gui` 的每个控件都有实际行为：有内核支持的控件调用内核；尚无后端的控件明确提示“尚未接入”，不再静默无响应。新增 `ui-prototype/tests/it_ui_actions.rs`（11 个用例）。
+
+### 构建与测试修复
+
+- Windows 构建恢复：`build.rs` 编译 `native/shell_menu.cpp` 的失败已修复。
+- 非 Windows 平台的 `winconsole` 测试桩把标准句柄视为真实控制台（与 `TC-972` 一致），Hermes 控制台检查不再在 Linux 上拒绝所有启动。
+- 文件发现的 BM25 词法索引改用 Lucene 式 IDF `ln(1 + (N − df + 0.5) / (df + 0.5))`：出现在多数文档（或唯一文档）中的词不再权重为零。
+- 测试修正：`it_entry_legacy` 记录当前命令行输出；`it_console` 改用 `edit_task` 实际比较的 `task_edit_hash`；`agent_api` 越界测试真正触达越界检查；`it_hermes_launch` 的 PATH/PATHEXT 查找只在 Windows 上运行，子进程使用 `LADON_SETTINGS_DIR` 而不读取用户真实设置。
+- `cargo test --all-targets --locked` 在 Ubuntu 与 Windows CI 上全部通过（Windows 本机 36 个测试目标、513 个用例）；`clippy` 无错误。`fmt` 检查仍不通过（69 个文件未按 rustfmt 格式化），该检查不阻塞。
+
+### 文件发现（实验性，默认构建不含）
+
+- 新增 `src/mcp_file_discovery/`（分块、嵌入、HNSW 向量索引 + BM25 词法索引、混合排序、重排序、文件监视、A2A 对等查询）与 MCP 工具定义 `src/mcp_file_discovery_mcp.rs`（7 个工具）。
+- 两个模块与命令 `ladon doc file-discovery` 只在 `--features onnx` 构建中存在；默认构建与 CI 不启用该特性。`mcp_file_discovery_mcp::serve` 尚未接入 `ladon mcp-serve`，也没有独立的服务二进制。设计见 `docs/03_detailed_design/59_MCP文件发现详细设计.md`。
+- `ladon-explorer` 与 `ladon-ui-prototype` 的版本号同步为 0.3.0；`reqwest` 增加 `blocking` 特性。
+
+### WP14–WP20（2026-12-03 完成）
+
+- **WP14 受控方案与恢复**：补全 `doctask_plan.rs`、`doctask_store.rs`、`doctask_cli.rs`、`doctask_mcp.rs`（`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛），`it_doctask_plan` 10/10 通过。
+- **WP15 真实控制台抽象**：完成 `src/winconsole.rs`（`RealConsole` 与测试桩），`winconsole::tests` 5/5 通过（`tc970`～`tc974`）。
+- **WP16 Hermes 受控启动与披露检查**：完成 `src/hermes.rs` 与 `entry.rs`（临时覆盖层/指令文件生命周期、环境变量清洗、离散参数传递、`self_check_mcp_serve` 无死锁 EOF 2s 退出、恢复披露检查），`hermes::tests` 4/4 与 `it_hermes_launch` 6/6 通过。
+- **WP17 交互控制台与命令注册表**：完成 `src/console.rs` 与 `doctask_cli.rs`（37 条 `DocCmd` 统一注册、`console` 别名与人工专属退出码 5、收件箱哈希绑定批准），`it_console` 6/6 与 `it_console_binary`（`NFR-044` 实测冷启动 **5.544s** `<= 10s`）通过。
+- **WP18 Windows Shell 文档即任务入口**：完成 `entry.rs` 离散参数启动 `ladon --root <root> console --open <path>`（`CREATE_NEW_CONSOLE`）并同步 `40_WindowsShell菜单与隔离.md`，`entry::tests` 27/27 与 `it_arch_guard` 4/4 通过。
+- **WP19 端到端验收、覆盖率与文档同步**：新增 `tests/it_doctask_owner_day.rs`（`IT-070` / `UAT-01` / `UAT-05` 3/3 通过）；根 crate 全量 `cargo test --locked --offline --all-targets -j 2` 35 个测试目标、435 passed、0 failed、0 ignored；根 crate `cargo-llvm-cov` 行覆盖率 **85.02%**（`.quality/coverage/lcov.info`）；同步 `.quality/` 17 份文档与哈希、`design/{requirements,testcases}.json`、`docs/04_tests/要求追踪_测试管理.xlsx` 及相关设计/测试/操作文档。
+- **WP20 PE 图标嵌入与系统文件图标**：在 `build.rs` 接入 `rc_tool::compile_icon_if_windows()`，`it_build_rc_tool` 5/5、`it_exe_icon` 1/1 通过；`ui-prototype/src/fileicon.rs`（`cargo-llvm-cov --lib` 行覆盖率 **95.75%**）与 `Build-Package.ps1` 验证 `ladon.exe` 和 release `ladon-gui.exe` 均嵌入 `RT_ICON=3` 与 `RT_GROUP_ICON=14`。
+- **已知未完成与门禁说明**：`ST-076`～`ST-089` 手工系统测试仍为 `Not Run`；非提权 Windows shell 下 `ui-prototype` 的 `it_624_root_candidate_links_refused` 因缺少 `SeCreateSymbolicLinkPrivilege` 失败（39/40）；根 crate 总行覆盖率 85.02% 低于 90% 发布门禁，且历史遗留 GUI/云端 P0（`REQ-026, 029, 056, 062, 067, 069, 072, 094` 为 Deferred，`REQ-023, 025, 027, 030, 042, 060, 070` 与 Shell GUI `0x7003` 为 Partial）仍待后续版本闭环。
+
+### CI 与追踪
+
+- `rust-ci.yml` 不再在测试前执行 `cargo generate-lockfile`，`--locked` 检查已提交的 `Cargo.lock`。
+- `e2e-tests.yml` 改为仅手动触发的占位工作流：`tests/e2e` 的 Playwright 套件无法运行，待重写。
+- `design/testcases.json` 中引用的测试函数不存在的条目恢复为 `Design` / `Planned`。
+
+### 覆盖率与门禁
+
+- 根 crate `cargo-llvm-cov` 行覆盖率 **85.02%**（WP19 实测），低于严格高于 90% 的发布门禁；本版本为试用构建。
+
 ## 0.2.0 — 2026-12-19
 
 - **WP14–WP20 补充**（相对 2026-11-27 已发布的 0.0.4 试用构建）：受控方案与恢复（`doctask_plan`/`doctask_store`/`doctask_cli`/`doctask_mcp`，`doc_plan_submit`、CAS 原子应用、Windows 联接与外传校验、`doc recover` 恢复收敛）；真实控制台抽象（`winconsole`）；Hermes 受控启动与披露检查（`hermes`/`entry`，环境变量清洗、离散参数传递、恢复披露检查）；交互控制台与 37 条 `DocCmd` 命令注册表（`console`，人工专属退出码 5、收件箱哈希绑定批准）；Windows Shell 文档即任务入口（`ladon --root <root> console --open <path>`，`CREATE_NEW_CONSOLE`）；PE 图标嵌入（`build.rs` 接入 `rc_tool`、`ui-prototype/src/fileicon.rs`）；`.quality/` 设计与测试文档、哈希同步。

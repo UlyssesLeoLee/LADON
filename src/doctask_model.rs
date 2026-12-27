@@ -1218,6 +1218,24 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// SHA-256 of the task fields that an edit shows and may change: title, description, anchor,
+/// priority, owner, visibility and the sorted prerequisites. `edit_task` compares it inside its
+/// write transaction, so a concurrent change of any of these fields fails the edit.
+pub fn task_edit_hash(
+    title: &str,
+    description: &str,
+    anchor_id: &str,
+    priority: i64,
+    owner: &str,
+    visibility: &str,
+    depends_on: &[String],
+) -> String {
+    let mut deps: Vec<&str> = depends_on.iter().map(|d| d.as_str()).collect();
+    deps.sort_unstable();
+    let body = serde_json::json!([title, description, anchor_id, priority, owner, visibility, deps]);
+    sha256_hex(body.to_string().as_bytes())
+}
+
 /// The fields of a governance event, in the order of the hashed tuple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventFields<'a> {
@@ -1489,7 +1507,7 @@ fn is_schedulable(task: &SchedTask) -> bool {
     ) && task.proposal_accepted
 }
 
-fn cycle_error() -> DocError {
+pub(crate) fn cycle_error() -> DocError {
     DocError::new(ErrorCode::DepCycle, "依赖成环", "删除循环中的依赖后重试")
 }
 
@@ -2917,5 +2935,23 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn ut_task_edit_hash_covers_owner_and_visibility_and_sorts_prerequisites() {
+        let base = task_edit_hash("t", "d", "anchor", 2, "me", "shared", &["b".into(), "a".into()]);
+        assert_eq!(
+            base,
+            task_edit_hash("t", "d", "anchor", 2, "me", "shared", &["a".into(), "b".into()])
+        );
+        assert_ne!(
+            base,
+            task_edit_hash("t", "d", "anchor", 2, "you", "shared", &["a".into(), "b".into()])
+        );
+        assert_ne!(
+            base,
+            task_edit_hash("t", "d", "anchor", 2, "me", "local_only", &["a".into(), "b".into()])
+        );
+        assert_eq!(base.len(), 64);
     }
 }

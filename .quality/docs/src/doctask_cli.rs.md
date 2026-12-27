@@ -96,6 +96,11 @@ pub struct SystemIo;                             // the process standard streams
 - Confirmation prompts are written to standard error in both modes, and only on a console, because a prompt is reached only when both streams are consoles.
 - A human-only command refused on a pipe writes no prompt. Its refusal is the `E_NOT_INTERACTIVE` envelope on standard output in JSON mode, and in text mode the `render_error` text on standard error.
 - Errors in text mode: `render_error` output (`错误[CODE]: 消息` and `提示: …`) on standard error.
+- Stored text in text mode: every value read from the database or produced by an agent (task titles, descriptions, owners, paths, section keys and clause titles, plan summaries and options, diff lines, annotation text and authors, link targets, version reasons, event actors, schedule reasons, verify details, anchor sections, lineage evidence, recover summaries, file-discovery results) passes the shared display sanitiser before it is printed, on result lines and on confirmation previews alike. A value inside a single table or summary line goes through `doctask_render::cell` (hazards become `<U+XXXX>` markers, and line feed and tab become spaces so the row stays one line); a multi-line body (the clause text of `doc clause`, the task description of `doc show`, plan diff lines) goes through `doctask_model::sanitize_display`, which keeps line feed and tab. Pre-rendered screens (`render_approval`, `render_error`) are already sanitised by `doctask_render` and are printed as they are. JSON output is not altered: its serializer escapes control characters.
+
+### Apply checks
+
+`doc apply` selects the plan it previews with `doctask_plan::applicable_plan`, the same function `apply_plan` uses: the latest plan of the task must exist (`E_NOT_FOUND`), carry an edit (`E_INVALID_ARG`), not be `applying` (`E_TRANSITION_DENIED`, run `doc recover` first) and be `approved` (`E_TRANSITION_DENIED`). The command keeps no copy of these checks or their messages; a refusal is printed before any preview or confirmation.
 
 ### Exit codes
 

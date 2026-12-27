@@ -5,17 +5,18 @@
 use crate::{
     doctask_flow::{DocFlow, EditSpec, PlanSpec},
     doctask_model::{
-        evidence_hash, parse_section_selector, sha256_hex, ActorKind, AnchorState, DocError,
-        EditKind, ErrorCode, LinkKind, PlanStatus, ProposalState, SourceKind, TargetKind,
-        TaskRecord, TaskState, Visibility, MAX_NEW_TEXT_BYTES,
+        evidence_hash, parse_section_selector, sanitize_display, sha256_hex, ActorKind,
+        AnchorState, DocError, EditKind, ErrorCode, LinkKind, PlanStatus, ProposalState,
+        SourceKind, TargetKind, TaskRecord, TaskState, Visibility, MAX_NEW_TEXT_BYTES,
     },
     doctask_outline::{self, Outline},
     doctask_plan::{
-        apply_plan, build_approval_screen, inspect_applying, preview_plan_diff, recover_plans,
+        applicable_plan, apply_plan, build_approval_screen, inspect_applying, preview_plan_diff,
+        recover_plans,
         DocEditSupport, RecoverResolution,
     },
     doctask_reconcile::Reconciler,
-    doctask_render::{self, render_approval, Lang, Mode},
+    doctask_render::{self, cell, render_approval, Lang, Mode},
     doctask_report::{
         self, ExportOptions, ReportAnnotation, ReportClause, ReportCommit, ReportDependency,
         ReportFile, ReportInput, ReportLink, ReportPlanStat, ReportVersion, Scope,
@@ -36,7 +37,6 @@ use std::{
     fs,
     io::Write,
     path::{Component, Path, PathBuf},
-    sync::Mutex,
     time::Duration,
 };
 
@@ -310,6 +310,7 @@ pub enum DocCmd {
     Export(ExportCmd),
     /// File discovery: search, similar, rerank, reindex, status, A2A.
     #[command(subcommand)]
+    #[cfg(feature = "onnx")]
     FileDiscovery(FileDiscoveryCmd),
     /// Upgrades the schema and reruns the backfill.
     Migrate {
@@ -810,8 +811,8 @@ pub const DOC_COMMANDS: &[DocCmdSpec] = &[
     spec("schedule", Some("调度"), false, G_ADMIN, "schedule：并行批次与冲突", "schedule: batches and conflicts"),
     spec("verify", Some("校验"), false, G_ADMIN, "verify [T-n]：链与不变量校验", "verify [T-n]: chain and invariant check"),
     spec("export", Some("导出"), false, G_ADMIN, "export nema|report [--out 路径]", "export nema|report [--out path]"),
-    spec("file-discovery", None, false, G_READ, "file-discovery search|similar|rerank|reindex|status|a2a：文件发现", "file-discovery search|similar|rerank|reindex|status|a2a: file discovery"),
     spec("migrate", None, false, G_ADMIN, "migrate [--import-legacy] [--accept-unverified-backup]", "migrate [--import-legacy] [--accept-unverified-backup]"),
+    spec("file-discovery", Some("文件发现"), false, G_ADMIN, "file-discovery search|similar|rerank|reindex|status|a2a-query|a2a-advertise", "file-discovery search|similar|rerank|reindex|status|a2a-query|a2a-advertise"),
 ];
 
 /// Resolves a console token (canonical name or Chinese alias) to the canonical subcommand name;
@@ -868,8 +869,9 @@ pub fn is_human_only_cmd(cmd: &DocCmd) -> bool {
         | DocCmd::Anchors { .. }
         | DocCmd::Schedule
         | DocCmd::Verify { .. }
-        | DocCmd::Export(_)
-        | DocCmd::FileDiscovery(_) => false,
+        | DocCmd::Export(_) => false,
+        #[cfg(feature = "onnx")]
+        DocCmd::FileDiscovery(_) => false,
     }
 }
 
@@ -954,13 +956,19 @@ impl Reply {
         }
     }
 
+    fn json(data: Value) -> Reply {
+        Reply {
+            lines: Vec::new(),
+            data,
+            next: None,
+            quiet: false,
+            fail: None,
+        }
+    }
+
     fn next(mut self, text: impl Into<String>) -> Reply {
         self.next = Some(text.into());
         self
-    }
-
-    fn json(data: Value) -> Reply {
-        Reply::new(vec![serde_json::to_string_pretty(&data).unwrap_or_default()], data)
     }
 }
 
@@ -1466,6 +1474,7 @@ async fn dispatch(cx: &mut Ctx<'_>, cmd: &DocCmd) -> Result<Reply> {
         DocCmd::Schedule => schedule(cx).await,
         DocCmd::Verify { handle } => verify(cx, handle.as_deref()).await,
         DocCmd::Export(sub) => export(cx, sub).await,
+        #[cfg(feature = "onnx")]
         DocCmd::FileDiscovery(sub) => file_discovery(cx, sub).await,
         DocCmd::Migrate {
             import_legacy,
@@ -1658,7 +1667,7 @@ async fn inbox(cx: &mut Ctx<'_>, watch: bool) -> Result<Reply> {
                     row.handle,
                     row.status,
                     short(&row.plan_hash),
-                    row.title
+                    cell(&row.title)
                 ));
             }
         }
@@ -1706,7 +1715,7 @@ async fn baseline(cx: &mut Ctx<'_>, sub: &BaselineCmd) -> Result<Reply> {
             let lines = vec![format!(
                 "{} {} v{} {}",
                 cx.t("登记基线", "Register baseline"),
-                record.relative_path,
+                cell(&record.relative_path),
                 version.number,
                 short(&version.content_hash)
             )];
@@ -1749,7 +1758,7 @@ async fn baseline(cx: &mut Ctx<'_>, sub: &BaselineCmd) -> Result<Reply> {
                     row.id,
                     row.version_no,
                     short(&row.content_hash),
-                    row.approver,
+                    cell(&row.approver),
                     state
                 ));
                 items.push(json!({
@@ -1830,7 +1839,9 @@ async fn outline(cx: &mut Ctx<'_>, file: &str, version: Option<i64>) -> Result<R
     };
     let mut lines = vec![format!(
         "{} v{}  {}",
-        record.relative_path, chosen.number, status
+        cell(&record.relative_path),
+        chosen.number,
+        status
     )];
     let mut rows = Vec::new();
     for clause in outline.clauses() {
@@ -1843,8 +1854,8 @@ async fn outline(cx: &mut Ctx<'_>, file: &str, version: Option<i64>) -> Result<R
         lines.push(format!(
             "{:>3}  {:<10} {}  {}-{}  N:{} T:{}",
             clause.ordinal,
-            number,
-            clause.title,
+            cell(&number),
+            cell(&clause.title),
             clause.first_line,
             clause.last_line,
             note_count,
@@ -1898,7 +1909,7 @@ async fn clause(
     };
     let number = found.number.clone().unwrap_or_default();
     let data = json!({"number": number, "title": found.title, "text": text});
-    Ok(Reply::new(vec![text.trim_end().to_string()], data))
+    Ok(Reply::new(vec![sanitize_display(text.trim_end())], data))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1945,10 +1956,10 @@ async fn notes(cx: &mut Ctx<'_>, file: Option<&str>, section: Option<&str>) -> R
         .iter()
         .filter(|v| section.map_or(true, |s| v.section == s))
     {
-        lines.push(format!(
+        lines.push(cell(&format!(
             "{}  {}  {}  {}  {}",
             view.handle, view.visibility, view.section, view.author, view.text
-        ));
+        )));
         items.push(json!({
             "handle": view.handle,
             "id": view.id,
@@ -2149,10 +2160,10 @@ async fn list_tasks(
     let mut lines = Vec::new();
     let mut items = Vec::new();
     for task in rows.iter().take(limit) {
-        lines.push(format!(
+        lines.push(cell(&format!(
             "{}  {}  P{}  {}  {}  {}",
             task.handle, task.status, task.priority, task.path, task.section, task.title
-        ));
+        )));
         items.push(json!({
             "handle": task.handle,
             "status": task.status,
@@ -2185,7 +2196,7 @@ async fn show(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
         .filter(|l| l.task_id == task.id && l.removed_at.is_none())
         .collect::<Vec<_>>();
     let mut lines = vec![
-        format!("{}  {}", task.handle, task.title),
+        format!("{}  {}", task.handle, cell(&task.title)),
         format!(
             "{} {}  {} {}  {} {}",
             cx.t("状态", "Status"),
@@ -2198,8 +2209,8 @@ async fn show(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
         format!(
             "{} {} {}  {} {}",
             cx.t("文件", "File"),
-            task.path,
-            task.section,
+            cell(&task.path),
+            cell(&task.section),
             cx.t("锚点", "Anchor"),
             task.anchor_state
         ),
@@ -2208,23 +2219,27 @@ async fn show(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
             cx.t("优先级", "Priority"),
             task.priority,
             cx.t("负责人", "Owner"),
-            task.owner
+            cell(&task.owner)
         ),
         format!(
             "{} {}",
             cx.t("阻塞于", "Blocked by"),
             task.blocked_by.join(", ")
         ),
-        format!("{} {}", cx.t("描述", "Description"), task.description),
+        format!(
+            "{} {}",
+            cx.t("描述", "Description"),
+            sanitize_display(&task.description)
+        ),
         format!("{} {}", cx.t("证据", "Evidence"), evidence.len()),
         format!("{} {}", cx.t("关联", "Links"), links.len()),
     ];
     let start = card.events.len().saturating_sub(RECENT_EVENTS);
     for event in &card.events[start..] {
-        lines.push(format!(
+        lines.push(cell(&format!(
             "  #{} {} {}→{} {}",
             event.seq, event.kind, event.from_status, event.to_status, event.actor
-        ));
+        )));
     }
     let events: Vec<Value> = card.events[start..]
         .iter()
@@ -2343,7 +2358,7 @@ async fn trace(cx: &mut Ctx<'_>, target: &[String]) -> Result<Reply> {
             ));
             restore_commands.push(format!("ladon restore {} --approve", p.record.expected_version_id));
         }
-        lines.push(format!("== {}  {}", task.handle, task.title));
+        lines.push(format!("== {}  {}", task.handle, cell(&task.title)));
         lines.push(format!(
             "{} {}",
             cx.t("批注", "Annotations"),
@@ -2354,7 +2369,11 @@ async fn trace(cx: &mut Ctx<'_>, target: &[String]) -> Result<Reply> {
             cx.t("下游任务", "Downstream"),
             dependents.join(", ")
         ));
-        lines.push(format!("{} {}", cx.t("关联", "Links"), links.join("; ")));
+        lines.push(cell(&format!(
+            "{} {}",
+            cx.t("关联", "Links"),
+            links.join("; ")
+        )));
         lines.push(format!(
             "{} {}",
             cx.t("证据", "Evidence"),
@@ -2367,11 +2386,11 @@ async fn trace(cx: &mut Ctx<'_>, target: &[String]) -> Result<Reply> {
                 applied_commits.join("; ")
             ));
         }
-        lines.push(format!(
+        lines.push(cell(&format!(
             "{} {}",
             cx.t("回滚链", "Rollback chain"),
             rollbacks.join("; ")
-        ));
+        )));
         traces.push(json!({
             "handle": task.handle,
             "status": task.status,
@@ -2416,7 +2435,7 @@ async fn history(
     let mut lines = Vec::new();
     let mut items = Vec::new();
     for event in &events {
-        lines.push(format!(
+        lines.push(cell(&format!(
             "#{}  {}  {}  {}({})  {}→{}  {}",
             event.seq,
             event.timestamp,
@@ -2426,7 +2445,7 @@ async fn history(
             event.from_status,
             event.to_status,
             short(&event.hash)
-        ));
+        )));
         items.push(json!({
             "seq": event.seq,
             "timestamp": event.timestamp,
@@ -2638,10 +2657,10 @@ async fn plan(cx: &mut Ctx<'_>, sub: &PlanCmd) -> Result<Reply> {
                     plan.status.as_str(),
                     plan.risk.as_str(),
                     short(&plan.plan_hash),
-                    plan.summary
+                    cell(&plan.summary)
                 ));
                 for (index, option) in plan.options.iter().enumerate() {
-                    lines.push(format!("  {}. {}", index + 1, option));
+                    lines.push(format!("  {}. {}", index + 1, cell(option)));
                 }
                 let mut diff_text: Option<String> = None;
                 if *diff && plan.edit_kind != EditKind::AnalysisOnly {
@@ -2649,7 +2668,7 @@ async fn plan(cx: &mut Ctx<'_>, sub: &PlanCmd) -> Result<Reply> {
                         let preview =
                             preview_plan_diff(cx.engine, plan, &file.relative_path).await?;
                         for dline in &preview.diff_lines {
-                            lines.push(dline.clone());
+                            lines.push(sanitize_display(dline));
                         }
                         diff_text = Some(preview.patch);
                     }
@@ -2709,39 +2728,7 @@ async fn apply_cmd(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
     let svc = cx.svc().await?;
     let task = canonical(&svc, handle).await?;
     let store = cx.store();
-    let plan = store
-        .plan_details()
-        .await?
-        .into_iter()
-        .filter(|p| p.record.task_id == task.id)
-        .max_by_key(|p| p.record.plan_no)
-        .map(|p| p.record)
-        .ok_or_else(|| {
-            DocError::new(
-                ErrorCode::NotFound,
-                "任务没有方案",
-                "先提交并批准编辑方案",
-            )
-        })?;
-    if plan.edit_kind == EditKind::AnalysisOnly {
-        return fail(
-            ErrorCode::InvalidArg,
-            "只分析方案无需应用到文件",
-            "完成工作后直接报告验证",
-        );
-    }
-    if plan.status != PlanStatus::Approved {
-        let hint = if plan.status == PlanStatus::Applying {
-            "先运行 ladon doc recover 收敛未完成的应用"
-        } else {
-            "只能应用已批准（approved）的最新方案"
-        };
-        return fail(
-            ErrorCode::TransitionDenied,
-            "当前方案状态不能应用",
-            hint,
-        );
-    }
+    let plan = applicable_plan(store.plan_details().await?, &task.id)?.record;
     let target_file = cx
         .engine
         .store
@@ -2761,8 +2748,8 @@ async fn apply_cmd(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
             cx.t("应用方案", "Apply plan"),
             task.handle,
             plan.plan_no,
-            target_file.relative_path,
-            plan.target_section
+            cell(&target_file.relative_path),
+            cell(&plan.target_section)
         ),
         format!(
             "{} {}  {} {}",
@@ -2772,7 +2759,7 @@ async fn apply_cmd(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
             short(&plan.result_hash)
         ),
     ];
-    lines.extend(preview.diff_lines);
+    lines.extend(preview.diff_lines.iter().map(|line| sanitize_display(line)));
     if !cx.confirm_typed(&task.handle, &lines) {
         return Ok(cx.abandoned());
     }
@@ -2789,7 +2776,7 @@ async fn apply_cmd(cx: &mut Ctx<'_>, handle: &str) -> Result<Reply> {
             cx.t("已应用", "Applied"),
             applied.handle,
             applied.plan_no,
-            applied.target_path,
+            cell(&applied.target_path),
             applied.applied_version_id
         ),
         format!(
@@ -2824,10 +2811,10 @@ async fn recover_cmd(cx: &mut Ctx<'_>) -> Result<Reply> {
     let lines: Vec<String> = items
         .iter()
         .map(|it| {
-            format!(
+            cell(&format!(
                 "{} P-{} {}  [{} -> {}]",
                 it.handle, it.plan_no, it.target_path, it.state_summary, it.planned_action
-            )
+            ))
         })
         .collect();
     if !cx.confirm_yes_no(&lines) {
@@ -2862,7 +2849,7 @@ async fn reject(cx: &mut Ctx<'_>, handle: &str, comment: &str) -> Result<Reply> 
         "{} {}  {}",
         cx.t("驳回方案", "Reject plan"),
         task.handle,
-        task.title
+        cell(&task.title)
     )];
     if !cx.confirm_yes_no(&lines) {
         return Ok(cx.abandoned());
@@ -2948,7 +2935,7 @@ async fn reason_step(
         ReasonAction::Reopen => cx.t("重开任务", "Reopen task"),
         ReasonAction::Dismiss => cx.t("忽略提案", "Dismiss proposal"),
     };
-    let lines = vec![format!("{} {}  {}", title, task.handle, task.title)];
+    let lines = vec![format!("{} {}  {}", title, task.handle, cell(&task.title))];
     if !cx.confirm_yes_no(&lines) {
         return Ok(cx.abandoned());
     }
@@ -3176,8 +3163,8 @@ async fn link(cx: &mut Ctx<'_>, sub: &LinkCmd) -> Result<Reply> {
                 "{} {} {} {}",
                 cx.t("移除关联", "Remove link"),
                 handle,
-                row.link_kind,
-                row.target_ref
+                cell(&row.link_kind),
+                cell(&row.target_ref)
             )];
             if !cx.confirm_object(*yes, expect_hash.as_deref(), &row.id, &lines)? {
                 return Ok(cx.abandoned());
@@ -3199,10 +3186,10 @@ async fn link(cx: &mut Ctx<'_>, sub: &LinkCmd) -> Result<Reply> {
             let lines = rows
                 .iter()
                 .map(|l| {
-                    format!(
+                    cell(&format!(
                         "{}  {}  {}  {}",
                         l.id, l.link_kind, l.target_kind, l.target_ref
-                    )
+                    ))
                 })
                 .collect::<Vec<String>>();
             let items: Vec<Value> = rows
@@ -3308,7 +3295,7 @@ async fn anchors(cx: &mut Ctx<'_>, file: Option<&str>, check: bool) -> Result<Re
     let lines = rows
         .iter()
         .map(|r| {
-            format!(
+            cell(&format!(
                 "{}  {}  {} → {}",
                 r.section_key,
                 r.state,
@@ -3318,7 +3305,7 @@ async fn anchors(cx: &mut Ctx<'_>, file: Option<&str>, check: bool) -> Result<Re
                 } else {
                     "unchanged"
                 }
-            )
+            ))
         })
         .collect::<Vec<String>>();
     let items: Vec<Value> = rows
@@ -3370,7 +3357,7 @@ async fn anchor_decision(
         "{} {}  {}  {}",
         cx.t("锚点决定", "Anchor decision"),
         task.handle,
-        anchor.section_key,
+        cell(&anchor.section_key),
         short(&anchor.current_hash)
     )];
     if !cx.confirm_object(yes, expect_hash, &anchor.current_hash, &lines)? {
@@ -3429,10 +3416,10 @@ async fn lineage(cx: &mut Ctx<'_>, sub: &LineageCmd) -> Result<Reply> {
             let lines = rows
                 .iter()
                 .map(|r| {
-                    format!(
+                    cell(&format!(
                         "{}  {}  {}  {}",
                         r.id, r.state, r.score_permille, r.evidence
-                    )
+                    ))
                 })
                 .collect::<Vec<String>>();
             Ok(Reply::new(lines, json!({"rows": rows.len()})))
@@ -3442,10 +3429,10 @@ async fn lineage(cx: &mut Ctx<'_>, sub: &LineageCmd) -> Result<Reply> {
             let lines = rows
                 .iter()
                 .map(|r| {
-                    format!(
+                    cell(&format!(
                         "{}  {}  {}  {}",
                         r.id, r.state, r.score_permille, r.evidence
-                    )
+                    ))
                 })
                 .collect::<Vec<String>>();
             let items: Vec<Value> = rows
@@ -3551,7 +3538,7 @@ async fn schedule(cx: &mut Ctx<'_>) -> Result<Reply> {
         lines.push(format!(
             "{} {}: {}",
             cx.t("冲突", "Conflict"),
-            conflict.file,
+            cell(&conflict.file),
             conflict.tasks.join(" ")
         ));
     }
@@ -3560,7 +3547,7 @@ async fn schedule(cx: &mut Ctx<'_>) -> Result<Reply> {
             "{} {}: {}",
             cx.t("阻塞", "Blocked"),
             blocked.task,
-            blocked.reason
+            cell(&blocked.reason)
         ));
     }
     if lines.is_empty() {
@@ -3586,13 +3573,13 @@ async fn verify(cx: &mut Ctx<'_>, handle: Option<&str>) -> Result<Reply> {
         .findings
         .iter()
         .map(|f| {
-            format!(
+            cell(&format!(
                 "[{}] {} {} {}",
                 f.level,
                 f.code,
                 f.task.clone().unwrap_or_default(),
                 f.detail
-            )
+            ))
         })
         .collect::<Vec<String>>();
     let data = json!({
@@ -3811,17 +3798,17 @@ fn normalise(path: &Path) -> PathBuf {
 }
 
 /// File discovery command handler.
+#[cfg(feature = "onnx")]
 async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Reply> {
     use crate::mcp_file_discovery::{config::FileDiscoveryConfig, FileDiscoveryEngine, tools::FileDiscoveryTools};
     use std::sync::Arc;
-    use tokio::sync::Mutex;
-
+    
     let config = FileDiscoveryConfig {
         workspace_root: cx.engine.root.clone(),
         ..Default::default()
     };
-
-    let engine = Arc::new(Mutex::new(FileDiscoveryEngine::new(config).await?));
+    
+    let engine = Arc::new(FileDiscoveryEngine::new(config)?);
     let tools = FileDiscoveryTools::new(engine.clone());
     
     match sub {
@@ -3856,26 +3843,26 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
             } else {
                 let lines: Vec<String> = response["results"].as_array()
                     .map(|arr| arr.iter().enumerate().map(|(i, r)| {
-                        format!("{}. {}:{} (score: {:.3}) - {}", 
+                        cell(&format!("{}. {}:{} (score: {:.3}) - {}", 
                             i + 1, 
                             r["file_path"].as_str().unwrap_or(""), 
                             r["chunk_index"].as_u64().unwrap_or(0),
                             r["combined_score"].as_f64().unwrap_or(0.0),
                             r["content"].as_str().unwrap_or("").chars().take(80).collect::<String>()
-                        )
+                        ))
                     }).collect())
                     .unwrap_or_default();
                 Ok(Reply::new(lines, response).next("Use --json for full output"))
             }
         }
         FileDiscoveryCmd::Similar { file_id, content, mode, alpha, top_k, path_prefix, file_types, json } => {
-            let mode_val = match mode.as_str() {
+            let mode = match mode.as_str() {
                 "semantic" => crate::mcp_file_discovery::search::SearchMode::Semantic,
                 "lexical" => crate::mcp_file_discovery::search::SearchMode::Lexical,
                 _ => crate::mcp_file_discovery::search::SearchMode::Hybrid,
             };
             
-            let filters_val = if path_prefix.is_some() || !file_types.is_empty() {
+            let filters = if path_prefix.is_some() || !file_types.is_empty() {
                 Some(crate::mcp_file_discovery::search::SearchFilters {
                     path_prefix: path_prefix.clone(),
                     file_types: if file_types.is_empty() { None } else { Some(file_types.clone()) },
@@ -3889,18 +3876,18 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
                 file_id: file_id.clone(),
                 content: content.clone(),
                 top_k: *top_k,
-                mode: mode_val.clone(),
+                mode: mode.clone(),
                 alpha: Some(*alpha),
-                filters: filters_val.clone(),
+                filters: filters.clone(),
             };
             
             let response = tools.handle_similar(serde_json::json!({
                 "file_id": file_id,
                 "content": content,
-                "mode": mode_val,
+                "mode": mode.clone(),
                 "alpha": alpha,
                 "top_k": top_k,
-                "filters": filters_val,
+                "filters": filters.clone(),
             })).await?;
             
             if *json {
@@ -3908,12 +3895,12 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
             } else {
                 let lines: Vec<String> = response["results"].as_array()
                     .map(|arr| arr.iter().enumerate().map(|(i, r)| {
-                        format!("{}. {}:{} (score: {:.3})", 
+                        cell(&format!("{}. {}:{} (score: {:.3})", 
                             i + 1, 
                             r["file_path"].as_str().unwrap_or(""), 
                             r["chunk_index"].as_u64().unwrap_or(0),
                             r["combined_score"].as_f64().unwrap_or(0.0)
-                        )
+                        ))
                     }).collect())
                     .unwrap_or_default();
                 Ok(Reply::new(lines, response).next("Use --json for full output"))
@@ -3941,12 +3928,12 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
         FileDiscoveryCmd::Reindex { mode, paths, json } => {
             let mode_str = mode.clone();
             let paths_buf: Vec<std::path::PathBuf> = paths.iter().map(std::path::PathBuf::from).collect();
-
+            
             let response = if mode_str == "full" {
-                let mut engine_ref = engine.lock().await;
+                let mut engine_ref = engine.as_ref().clone();
                 engine_ref.reindex_full().await?
             } else {
-                let mut engine_ref = engine.lock().await;
+                let mut engine_ref = engine.as_ref().clone();
                 engine_ref.reindex_incremental(paths_buf).await?
             };
             
@@ -4015,12 +4002,12 @@ async fn file_discovery(cx: &mut Ctx<'_>, sub: &FileDiscoveryCmd) -> Result<Repl
             } else {
                 let lines: Vec<String> = response["results"].as_array()
                     .map(|arr| arr.iter().enumerate().map(|(i, r)| {
-                        format!("{}. {}:{} (score: {:.3})", 
+                        cell(&format!("{}. {}:{} (score: {:.3})", 
                             i + 1, 
                             r["file_path"].as_str().unwrap_or(""), 
                             r["chunk_index"].as_u64().unwrap_or(0),
                             r["combined_score"].as_f64().unwrap_or(0.0)
-                        )
+                        ))
                     }).collect())
                     .unwrap_or_default();
                 Ok(Reply::new(lines, response).next("Use --json for full output"))
@@ -4866,6 +4853,75 @@ mod tests {
         );
     }
 
+    /// Agent- or database-sourced text reaches the console sanitised: the bell, the
+    /// right-to-left override and the zero-width space are shown as `<U+XXXX>` markers in the
+    /// task list, the task card, the inbox and the plan listing.
+    #[tokio::test]
+    async fn cli_output_sanitises_stored_text() {
+        let (_tmp, engine) = baselined().await;
+        planned_task(&engine, "First").await;
+        let conn = engine.store.connect().await.expect("connection");
+        conn.execute(
+            "UPDATE doc_tasks SET title = 'Ti\u{7}tle\u{202E}x\u{200B}y', description = 'one\u{7}\ntwo'",
+            (),
+        )
+        .await
+        .expect("seed the title");
+        conn.execute(
+            "UPDATE doc_task_plans SET summary = 'Sum\u{7}\u{202E}mary\nnext'",
+            (),
+        )
+        .await
+        .expect("seed the summary");
+        drop(conn);
+        for args in [
+            &["list"][..],
+            &["show", "T-1"][..],
+            &["inbox"][..],
+            &["plan", "show", "T-1"][..],
+        ] {
+            let mut io = FakeIo::piped();
+            assert_eq!(run(&engine, args, &mut io).await, 0, "{args:?} {}", io.stderr_text);
+            for hazard in ['\u{7}', '\u{202E}', '\u{200B}'] {
+                assert!(
+                    !io.stdout_text.contains(hazard),
+                    "{args:?} printed {hazard:?}: {}",
+                    io.stdout_text
+                );
+            }
+            assert!(io.stdout_text.contains("<U+0007>"), "{args:?}: {}", io.stdout_text);
+        }
+        let mut io = FakeIo::piped();
+        assert_eq!(run(&engine, &["plan", "show", "T-1"], &mut io).await, 0);
+        assert!(
+            io.stdout_text.contains("Sum<U+0007><U+202E>mary next"),
+            "a table cell stays on one line: {}",
+            io.stdout_text
+        );
+        let mut io = FakeIo::piped();
+        assert_eq!(run(&engine, &["show", "T-1"], &mut io).await, 0);
+        assert!(io.stdout_text.contains("Ti<U+0007>tle<U+202E>x<U+200B>y"));
+        assert!(io.stdout_text.contains("one<U+0007>\ntwo"));
+    }
+
+    /// `doc apply` refuses through the plan-layer check, with its message: an analysis-only
+    /// plan is never applied to a file.
+    #[tokio::test]
+    async fn cli_apply_uses_the_plan_layer_check() {
+        let (_tmp, engine) = baselined().await;
+        planned_task(&engine, "First").await;
+        let mut io = FakeIo::console(&["T-1"]);
+        assert_eq!(
+            run(&engine, &["approve", "T-1", "--comment", "ok"], &mut io).await,
+            0
+        );
+        let mut io = FakeIo::console(&["T-1"]);
+        let code = run(&engine, &["apply", "T-1"], &mut io).await;
+        assert_eq!(code, exit_code(ErrorCode::InvalidArg), "{}", io.stderr_text);
+        assert!(io.stderr_text.contains("只分析方案无需应用到文件"), "{}", io.stderr_text);
+        assert_eq!(io.reads, 0, "refused before any confirmation");
+    }
+
     #[test]
     fn tc931_exit_code_mapping() {
         let rows = [
@@ -4911,7 +4967,13 @@ mod tests {
             .get_subcommands()
             .map(|s| s.get_name().to_string())
             .collect();
-        assert_eq!(names.len(), DOC_COMMANDS.len(), "{names:?}");
+        // DOC_COMMANDS includes file-discovery which is feature-gated behind "onnx"
+        let expected_count = if cfg!(feature = "onnx") {
+            DOC_COMMANDS.len()
+        } else {
+            DOC_COMMANDS.len() - 1
+        };
+        assert_eq!(names.len(), expected_count, "{names:?}");
         for name in &names {
             assert_eq!(
                 DOC_COMMANDS.iter().filter(|c| c.name == name).count(),

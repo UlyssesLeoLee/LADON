@@ -73,6 +73,11 @@ impl CasStore {
         if digest(&output)!=hash{bail!("local CAS hash validation failed");}
         Ok(output)
     }
+    /// True when the local object of `hash` decompresses to bytes whose digest is `hash`.
+    /// The object is read in chunks; a missing or unreadable object gives `false`.
+    pub fn verify_object(&self,hash:&str)->Result<bool>{
+        Ok(object_matches(&self.local_object_path(hash)?,hash))
+    }
     pub fn evict(&self,hash:&str)->Result<()>{
         let p=self.local_object_path(hash)?;
         if p.exists(){fs::remove_file(p)?;}Ok(())
@@ -138,5 +143,15 @@ mod tests {
         assert!(c.load_bytes(&hash,128).is_err());
         assert_eq!(c.put_bytes(b"some bytes to store").unwrap(),hash);
         assert_eq!(c.load_bytes(&hash,128).unwrap(),b"some bytes to store");
+    }
+    #[test] fn ut_cas_06_verify_object_streams_and_reports_damage(){
+        let tmp=tempfile::tempdir().unwrap();let c=CasStore::new(tmp.path().join("cas"));
+        let hash=c.put_bytes(b"verified bytes").unwrap();
+        assert!(c.verify_object(&hash).unwrap());
+        fs::write(c.local_object_path(&hash).unwrap(),zstd::stream::encode_all(&b"other"[..],3).unwrap()).unwrap();
+        assert!(!c.verify_object(&hash).unwrap());
+        c.evict(&hash).unwrap();
+        assert!(!c.verify_object(&hash).unwrap());
+        assert!(c.verify_object("../evil").is_err());
     }
 }

@@ -7,7 +7,7 @@
 
 use crate::doctask_flow::DocFlow;
 use crate::doctask_model::{
-    parse_section_selector, sha256_hex, DocError, ErrorCode, ProposalState,
+    is_display_hazard, parse_section_selector, sha256_hex, DocError, ErrorCode, ProposalState,
 };
 use crate::doctask_outline::{self, Outline};
 use crate::doctask_service::{
@@ -642,17 +642,31 @@ pub fn valid_launch_id(launch_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-/// Removes control characters other than line feed and tab from every string of a value.
+/// Removes every display hazard of the shared sanitiser (`is_display_hazard`: control characters
+/// other than line feed and tab, zero-width characters, directional marks and the bidirectional
+/// embedding, override and isolate controls) from every string and object key of a value.
+/// Removal never lengthens a text, so the `fit_list` budgets stay valid.
 fn sanitize(value: &mut Value) {
     match value {
-        Value::String(text) => {
-            if text.chars().any(is_refused_control) {
-                *text = text.chars().filter(|c| !is_refused_control(*c)).collect();
-            }
-        }
+        Value::String(text) => strip_hazards(text),
         Value::Array(items) => items.iter_mut().for_each(sanitize),
-        Value::Object(map) => map.values_mut().for_each(sanitize),
+        Value::Object(map) => {
+            if map.keys().any(|key| key.chars().any(is_display_hazard)) {
+                let entries = std::mem::take(map);
+                for (mut key, item) in entries {
+                    strip_hazards(&mut key);
+                    map.insert(key, item);
+                }
+            }
+            map.values_mut().for_each(sanitize);
+        }
         _ => {}
+    }
+}
+
+fn strip_hazards(text: &mut String) {
+    if text.chars().any(is_display_hazard) {
+        *text = text.chars().filter(|c| !is_display_hazard(*c)).collect();
     }
 }
 
@@ -679,14 +693,14 @@ pub fn fit_list(items: Vec<Value>, budget: usize) -> (Vec<Value>, bool) {
 /// The success envelope: an ordinary result whose text is the compact JSON of the reply.
 pub fn envelope_ok(data: Value, summary_zh: &str, next_zh: &str) -> Value {
     let body = json!({"ok": true, "data": data, "summary_zh": summary_zh, "next_zh": next_zh});
-    text_result(&body, false)
+    text_result(body, false)
 }
 
 /// The refusal envelope of a business, argument or transient failure. It is an ordinary result:
 /// no `isError` member and no `error` key.
 pub fn envelope_refused(code: ErrorCode, message: &str, hint: &str) -> Value {
     let body = json!({"ok": false, "code": code.as_str(), "message": message, "hint": hint});
-    text_result(&body, false)
+    text_result(body, false)
 }
 
 /// The failure envelope of an internal fault, with `isError` set.
@@ -697,11 +711,14 @@ pub fn internal_failure() -> Value {
         "message": INTERNAL_MESSAGE,
         "hint": INTERNAL_HINT,
     });
-    text_result(&body, true)
+    text_result(body, true)
 }
 
-fn text_result(body: &Value, is_error: bool) -> Value {
-    let text = serde_json::to_string(body).unwrap_or_else(|_| String::from("{\"ok\":false}"));
+/// Wraps a body as a text result. The body is sanitised before it is serialised: afterwards the
+/// control characters are already escaped (`\u0007`, `\n`) and could no longer be found.
+fn text_result(mut body: Value, is_error: bool) -> Value {
+    sanitize(&mut body);
+    let text = serde_json::to_string(&body).unwrap_or_else(|_| String::from("{\"ok\":false}"));
     let mut result = json!({"content": [{"type": "text", "text": text}]});
     if is_error {
         result["isError"] = json!(true);
@@ -819,11 +836,10 @@ fn open_failure(err: &anyhow::Error, global_ignore: Option<&Path>) -> Outcome {
     refusal_outcome(err)
 }
 
-/// Sanitizes the envelope, enforces the size limit, writes the diagnostic line and returns the
-/// envelope to send.
+/// Enforces the size limit, writes the diagnostic line and returns the envelope to send. The
+/// envelope was sanitised when its text was built (`text_result`).
 fn finish(name: &str, started: Instant, outcome: Outcome) -> Value {
     let mut outcome = outcome;
-    sanitize(&mut outcome.envelope);
     let oversized = outcome.envelope["content"][0]["text"]
         .as_str()
         .is_some_and(|text| text.len() > RESULT_LIMIT_BYTES);
@@ -947,14 +963,36 @@ async fn load_text(engine: &Engine, version: &VersionRecord) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Appends the disclosure row of one version, once per process. It is written before the
-/// content of the version is returned.
+/// Whether the disclosure row of `(launch, file_id, version_id)` is already stored.
+async fn disclosure_stored(
+    store: &DocStore,
+    launch: &str,
+    file_id: &str,
+    version_id: &str,
+) -> Result<bool> {
+    Ok(store
+        .agent_disclosures(Some(launch))
+        .await?
+        .iter()
+        .any(|row| row.file_id == file_id && row.version_id == version_id))
+}
+
+/// Appends the disclosure row of one version, once per launch. It is written before the
+/// content of the version is returned. The write is idempotent: the per-process cache only
+/// saves queries, a row stored by an earlier `mcp-serve` process of the same launch is found by
+/// a query, and an insert that fails because another process stored the row first counts as
+/// success.
 async fn disclose(cx: &mut Ctx<'_>, file_id: &str, version: &VersionRecord) -> Result<()> {
     let key = (file_id.to_string(), version.id.clone());
     if cx.disclosed.contains(&key) {
         return Ok(());
     }
-    DocStore::new(cx.engine.store.clone())
+    let store = DocStore::new(cx.engine.store.clone());
+    if disclosure_stored(&store, cx.launch, file_id, &version.id).await? {
+        cx.disclosed.insert(key);
+        return Ok(());
+    }
+    let inserted = store
         .insert_row(
             "doc_agent_disclosures",
             &[
@@ -965,7 +1003,12 @@ async fn disclose(cx: &mut Ctx<'_>, file_id: &str, version: &VersionRecord) -> R
                 ("first_at", SqlValue::Text(Utc::now().to_rfc3339())),
             ],
         )
-        .await?;
+        .await;
+    if let Err(err) = inserted {
+        if !disclosure_stored(&store, cx.launch, file_id, &version.id).await? {
+            return Err(err);
+        }
+    }
     cx.disclosed.insert(key);
     Ok(())
 }
@@ -2269,6 +2312,27 @@ mod tests {
         assert_eq!((kept.len(), cut), (0, false));
         let (kept, cut) = fit_list(vec![json!("y".repeat(498))], 300);
         assert_eq!((kept.len(), cut), (0, true));
+    }
+
+    #[test]
+    fn tc955_envelope_text_is_sanitised_before_serialisation() {
+        let mut keyed = json!({"k\u{200B}ey": "v\u{202E}al"});
+        sanitize(&mut keyed);
+        assert_eq!(keyed, json!({"key": "val"}));
+        let result = envelope_ok(
+            json!({"title": "a\u{7}b\u{202E}c\u{200B}d\u{1b}[31me\n\tf"}),
+            "s\u{2066}",
+            "n",
+        );
+        let text = result["content"][0]["text"].as_str().expect("text");
+        assert!(!text.contains("\\u0007") && !text.contains("\\u001b"), "{text}");
+        assert!(!text.contains('\u{202E}') && !text.contains('\u{200B}'), "{text}");
+        let body: Value = serde_json::from_str(text).expect("envelope");
+        assert_eq!(body["data"]["title"], "abcd[31me\n\tf");
+        assert_eq!(body["summary_zh"], "s");
+        let refused = envelope_refused(ErrorCode::NotFound, "m\u{7}", "h\u{200F}");
+        let text = refused["content"][0]["text"].as_str().expect("text");
+        assert!(!text.contains("\\u0007") && !text.contains('\u{200F}'), "{text}");
     }
 
     #[test]

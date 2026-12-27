@@ -4,7 +4,7 @@ import zipfile, os, textwrap, math
 from PIL import Image, ImageDraw, ImageFont
 import cairosvg
 
-OUT=Path('/mnt/data/LADON_Explorer_IPA_V1_2_Full/ui-modern-svg')
+OUT=Path(__file__).resolve().parents[1]/'ui-modern-svg'
 OUT.mkdir(exist_ok=True)
 W,H=1600,1000
 C={'bg':'#EDEFEA','window':'#FFFFFF','sidebar':'#F8F9F6','main':'#FFFFFF','top':'#FBFCFA','ink':'#27312C','muted':'#738078','subtle':'#9CA69E','line':'#E5EAE4','light':'#F3F6F1','accent':'#718570','accentDark':'#4E684F','accentLight':'#EAF0E7','gold':'#B6A58E','softGold':'#F5F1EB','selected':'#EDF3E9','risk':'#B16E63','riskLight':'#F9EFEB','blue':'#637D8E','blueLight':'#EAF0F5'}

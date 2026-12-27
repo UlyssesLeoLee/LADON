@@ -39,10 +39,11 @@ Implements `doctask_flow::EditPlanSupport`:
 
 ### Controlled Apply (A1–A4)
 
+- `applicable_plan(plan_details: Vec<PlanDetail>, task_id) -> Result<PlanDetail>`: the single source of the plan checks of applying. It selects the task's latest plan and refuses a missing one (`E_NOT_FOUND`), an analysis-only one (`E_INVALID_ARG`), an `applying` one (`E_TRANSITION_DENIED`, recover first) and any other non-`approved` one (`E_TRANSITION_DENIED`). `apply_plan_with_hook` (step 2) and the console preview of `doc apply` (`doctask_cli`) both call it.
 - `apply_plan(engine, caller, handle, expected_plan_hash) -> Result<ApplyResult>`
 - `apply_plan_with_hook(engine, caller, handle, expected_plan_hash, hooks: &dyn ApplyHooks) -> Result<ApplyResult>`
   1. Human-only check (`E_HUMAN_ONLY`); task exists (`E_NOT_FOUND`), adopted, status `working` (`E_TRANSITION_DENIED`).
-  2. Decision-time anchor reconciliation (`reconcile_decision`); re-check anchor settled (`E_ANCHOR_BROKEN`), latest plan is approved edit plan (`E_INVALID_ARG` / `E_TRANSITION_DENIED`), plan hash matches `expected_plan_hash` when given (`E_STALE_SUBJECT`).
+  2. Decision-time anchor reconciliation (`reconcile_decision`); re-check anchor settled (`E_ANCHOR_BROKEN`), latest plan is approved edit plan via `applicable_plan` (`E_NOT_FOUND` / `E_INVALID_ARG` / `E_TRANSITION_DENIED`), plan hash matches `expected_plan_hash` when given (`E_STALE_SUBJECT`).
   3. Pre-check ledger `latest_version(&plan.target_file_id) == plan.expected_version_id` (else `E_STALE_PLAN`) and validate target path containment + Windows reparse-point absence BEFORE A1 so stale second writers or junctions leave state untouched.
   4. **A1**: CAS transition `approved -> applying` + `dt.commit.started` carrying deterministic `.ladon/stage/<plan_id>.stage` and `.ladon/stage/<plan_id>.backup`.
   5. **A2**: Reload CAS `expected_version_id`, re-compute spliced bytes & check `result_hash`, digest live disk file & check `expected_hash`. Any mismatch transitions plan `applying -> conflicted` (`dt.commit.conflicted`) and returns `E_CONFLICT`.

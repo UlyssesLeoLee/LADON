@@ -446,7 +446,7 @@
       "src/doctask_model.rs",
       "ut_141_transition_matrix",
       "7 个状态、7 个状态对 3 类主体的迁移矩阵穷举；终态只能经 T10 离开",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-142",
@@ -454,7 +454,7 @@
       "src/doctask_model.rs",
       "ut_142_human_only_operations",
       "操作表中的人工专属操作对 Agent、System 返回 E_HUMAN_ONLY",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-143",
@@ -462,7 +462,7 @@
       "src/doctask_model.rs",
       "ut_143_handles_selectors_limits",
       "句柄与选择器解析、长度限制、文本校验的边界值",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-144",
@@ -470,7 +470,7 @@
       "src/doctask_model.rs",
       "ut_144_hash_golden_vectors",
       "事件哈希金标与字段敏感性；方案哈希与证据哈希稳定",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-145",
@@ -486,7 +486,7 @@
       "src/doctask_model.rs",
       "ut_146_schedule_batches",
       "调度输出分批与冲突组正确；有环输入被拒绝",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-147",
@@ -572,7 +572,7 @@
       "UT-157",
       "工具列表快照与 CatchPanic",
       "src/doctask_mcp.rs",
-      "ut_157_tool_list_snapshot_and_catch_panic",
+      "ut_157_tool_list_and_panic_guard",
       "WP13 时 13 个工具、WP14 后 14 个；readOnlyHint 恰在 8 个只读工具；无 outputSchema；panic 得到 E_INTERNAL 且循环继续",
       "Implemented"
     ],
@@ -582,7 +582,7 @@
       "src/console.rs",
       "ut_158_console_tokenizer_and_commands",
       "分词、中文引号、别名、建议与命令解析",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-159",
@@ -590,7 +590,7 @@
       "src/hermes.rs",
       "ut_159_overlay_argv_environment",
       "覆盖层快照（含 --global-ignore）；argv；环境白名单保留 Path、SystemRoot、ProgramFiles(x86)；混合大小写的 LADON 变量被拒绝；预置变量拒绝；.cmd 参数安全；路径前缀剥离",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-160",
@@ -598,7 +598,7 @@
       "src/hermes.rs",
       "ut_160_instruction_text_scan_and_length",
       "指令文本通过威胁模式扫描；长度不超过 4000 字符",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-161",
@@ -606,7 +606,7 @@
       "src/winconsole.rs",
       "ut_161_winconsole_pure_and_stub",
       "管道安全；作业结构大小；Ctrl+C 门返回值；非 Windows 桩；管道句柄判为非真实控制台；msys 与 cygwin 管道名匹配",
-      "Implemented"
+      "Design"
     ],
     [
       "UT-162",
@@ -896,7 +896,7 @@
       "tests/it_doctask_service.rs::it_051_*",
       "基线登记、批注、任务创建；展示后主体变化；现存文件未捕获；基线撤销后重新登记",
       "无基线返回 E_NO_BASELINE；任务钉在基线版本；expected_* 不符返回 E_STALE_SUBJECT；未捕获时返回 E_FILE_CHANGED；--yes 无 --expect-hash 被拒；重新登记后 doc verify 无 BASELINE_DUPLICATE",
-      "Automated"
+      "Design"
     ],
     [
       "IT-052",
@@ -904,7 +904,7 @@
       "tests/it_doctask_flow.rs::it_052_*",
       "open 到 done 的全生命周期；全部非法迁移；驳回与重开；T3 守卫 4 失败；Agent 证据的验收",
       "合法边各写入规定事件且同事务；非法边被拒且不写入；T3 守卫 4 失败时方案 superseded、任务回到 analysis 并返回 E_STALE_PLAN；--accept-agent-evidence 与书面豁免各自通过且 id 写入批准载荷",
-      "Automated"
+      "Design"
     ],
     [
       "IT-053",
@@ -912,7 +912,7 @@
       "tests/it_doctask_flow.rs::it_053_*",
       "Agent 调用全部人工专属操作；提案采纳与忽略；配额；未采纳提案上的迁移与方案提交",
       "人工专属操作对 Agent 被拒；未采纳提案上的迁移与方案提交返回 E_TRANSITION_DENIED 并提示采纳",
-      "Automated"
+      "Design"
     ],
     [
       "IT-054",
@@ -928,7 +928,7 @@
       "tests/it_doctask_reconcile.rs::it_055_*",
       "改名、正文改动、删除、冷字节、重复执行，前置重复标题，短正文",
       "改名得到 relocated 并记事件；正文改动得到 needs_review；relocated 须 ack 或 relocate 后才可批准；对账重复执行不产生重复事件",
-      "Automated"
+      "Design"
     ],
     [
       "IT-056",
@@ -936,7 +936,7 @@
       "tests/it_doctask_reconcile.rs::it_056_*",
       "移动文件后提议谱系；人工确认；人工拒绝；列表刷新",
       "候选仅人工可确认；拒绝后不再提议；确认后列表跟随新路径",
-      "Automated"
+      "Design"
     ],
     [
       "IT-057",
@@ -944,7 +944,7 @@
       "tests/it_doctask_flow.rs::it_057_*",
       "依赖的增加与移除、成环、悬空依赖、调度批次、冲突组（UAT-05）",
       "成环与悬空依赖被拒绝；同一目标的任务进入同一冲突组；无冲突任务进入并行批次",
-      "Automated"
+      "Design"
     ],
     [
       "IT-058",
@@ -952,7 +952,7 @@
       "tests/it_doctask_plan.rs::it_058_*",
       "方案提交、批准、应用；过期方案；外部编辑冲突；基线之后被编辑的目标；两个方案写同一文件",
       "result_hash 等于 expected_hash 的方案被拒；应用结果与 commit_text 写入的字节逐字节相等；两个方案写同一文件时后者返回 E_STALE_PLAN",
-      "Automated"
+      "Design"
     ],
     [
       "IT-059",
@@ -960,7 +960,7 @@
       "tests/it_doctask_plan.rs::it_059_*",
       "applying 的各种状态；A1 至 A4 之间的注入中断；注入的并发 capture 与 mark_deleted",
       "目标文件只可能是旧内容、新内容或保留现场的内容；账本与事件链一致",
-      "Automated"
+      "Design"
     ],
     [
       "IT-060",
@@ -1000,7 +1000,7 @@
       "tests/it_console.rs::it_064_*",
       "收件箱批准、键入任务号、脚本模式拒绝、NFR-044 夹具的启动时间、只有 Agent 证据时的收件箱",
       "收件箱只提供接受证据与书面豁免；脚本模式下人工专属命令与 hermes 退出 5；CI 上启动时间不超过 10 秒",
-      "Automated"
+      "Design"
     ],
     [
       "IT-065",
@@ -1008,7 +1008,7 @@
       "tests/it_hermes_launch.rs::it_065_*",
       "两层 .cmd 与 powershell -File 的假启动器，记录 $args、环境变量名与指令文本的哈希",
       "argv 与 57 号文档 12.5 节一致；指令文本的 SHA-256 与长度正确；退出码映射正确；预置变量被拒绝；启动目录创建与清除",
-      "Automated"
+      "Design"
     ],
     [
       "IT-066",
@@ -1056,7 +1056,7 @@
       "tests/it_hermes_launch.rs::it_071_*",
       "规则文件改变、敏感标记改变、已披露内容被放入排除路径、上次会话未结束记录，以及一切不变的情形",
       "前四种情形开启新会话并给出说明；一切不变时恢复；披露记录在内容返回之前写入，写入失败时不返回内容",
-      "Automated"
+      "Design"
     ],
     [
       "IT-072",
@@ -1921,7 +1921,7 @@
       "WP00C",
       "命令入口库化",
       "REQ-109",
-      "Implemented"
+      "Planned"
     ]
   ]
 }

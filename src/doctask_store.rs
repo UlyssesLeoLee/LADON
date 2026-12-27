@@ -4,7 +4,8 @@
 //! Permission, transition rules and text validation belong to the service layer.
 
 use crate::doctask_model::{
-    event_hash, first_chain_break, sha256_hex, validate_priority, ActorKind, AnchorState,
+    cycle_error, event_hash, first_chain_break, sha256_hex, task_edit_hash, validate_priority,
+    ActorKind, AnchorState,
     ApprovalDecision, ApprovalKind, ApprovalRecord, DocError, EditKind, ErrorCode, EventFields,
     EventRecord, EvidenceKind, EvidenceRecord, EvidenceResult, EvidenceSource, PlanRecord,
     PlanStatus, ProposalState, Risk, SourceKind, TaskState, Visibility, GENESIS_PREV_HASH,
@@ -92,6 +93,30 @@ pub struct StatusChange {
     pub task_id: String,
     pub from: TaskState,
     pub to: TaskState,
+}
+
+/// A condition that `DocStore::commit_step_checked` checks again inside the step's Immediate
+/// transaction, after the status compare-and-set and before any row write (design 57 4.2). A
+/// failed condition rolls the step back with the error the in-memory guard would have returned.
+#[derive(Clone)]
+pub enum Precondition {
+    /// At least one row of `table` matches all `filters`; otherwise the step fails with the error.
+    RowExists {
+        table: &'static str,
+        filters: Vec<(&'static str, Value)>,
+        code: ErrorCode,
+        message: &'static str,
+        hint: &'static str,
+    },
+    /// The task has no plan in `applying` (T8 and T9); `E_GUARD_FAILED` otherwise.
+    NoApplyingPlan { task_id: String },
+    /// The stored dependencies have no path from `from` to `to`, so the edge `to -> from` keeps the
+    /// graph acyclic; `E_DEP_CYCLE` otherwise.
+    NoDependencyPath { from: String, to: String },
+    /// The old file has no confirmed lineage row; `E_GUARD_FAILED` otherwise.
+    LineageNotConfirmed { old_file_id: String },
+    /// The stored task fields hash to `expected` under `task_edit_hash`; `E_STALE_SUBJECT` otherwise.
+    TaskContentHash { task_id: String, expected: String },
 }
 
 /// One governance event of a step, with the identifier chosen by the caller.
@@ -570,6 +595,24 @@ impl DocStore {
         .await
     }
 
+    /// Runs `backfill` only when a read-only probe finds work for it: the backfill never ran, or a
+    /// legacy row, anchor, governance event or status change is not imported yet. Otherwise it
+    /// opens no write transaction and leaves the `backfill_v4` counter unchanged. Returns the
+    /// report of the run, or `None` when nothing was pending.
+    pub async fn backfill_if_needed(&self) -> Result<Option<BackfillReport>> {
+        let store = &self.store;
+        let pending = with_retry(move || async move {
+            let conn = store.connect().await?;
+            backfill_pending(&conn).await
+        })
+        .await?;
+        if pending {
+            self.backfill().await.map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Every event of the chain in `seq` order.
     pub async fn events(&self) -> Result<Vec<EventRecord>> {
         let store = &self.store;
@@ -675,6 +718,19 @@ impl DocStore {
         writes: &[RowWrite],
         events: &[StepEvent],
     ) -> Result<Vec<EventRecord>> {
+        self.commit_step_checked(change, &[], writes, events).await
+    }
+
+    /// `commit_step` with preconditions that are checked inside the same Immediate transaction,
+    /// after the status compare-and-set and before the row writes. A failed precondition rolls the
+    /// step back and returns its error.
+    pub async fn commit_step_checked(
+        &self,
+        change: Option<&StatusChange>,
+        preconditions: &[Precondition],
+        writes: &[RowWrite],
+        events: &[StepEvent],
+    ) -> Result<Vec<EventRecord>> {
         if events.is_empty() {
             return Err(doc_error(
                 ErrorCode::InvalidArg,
@@ -688,13 +744,17 @@ impl DocStore {
         for write in writes {
             validate_write(write)?;
         }
+        for condition in preconditions {
+            validate_precondition(condition)?;
+        }
         let now = now();
         let store = &self.store;
-        let (change, writes, events, now) = (change, writes, events, now.as_str());
+        let (change, preconditions, writes, events, now) =
+            (change, preconditions, writes, events, now.as_str());
         with_retry(move || async move {
             let conn = store.connect().await?;
             let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate).await?;
-            let outcome = commit_step_tx(&tx, change, writes, events, now).await;
+            let outcome = commit_step_tx(&tx, change, preconditions, writes, events, now).await;
             finish(tx, outcome).await
         })
         .await
@@ -1773,10 +1833,11 @@ async fn transition_tx(
 }
 
 /// One Immediate transaction of a flow step: the optional compare-and-set of the task status,
-/// the row writes in order, and the events in order.
+/// the preconditions, the row writes in order, and the events in order.
 async fn commit_step_tx(
     conn: &Connection,
     change: Option<&StatusChange>,
+    preconditions: &[Precondition],
     writes: &[RowWrite],
     events: &[StepEvent],
     now: &str,
@@ -1813,6 +1874,9 @@ async fn commit_step_tx(
         )
         .await?;
     }
+    for condition in preconditions {
+        check_precondition(conn, condition).await?;
+    }
     for write in writes {
         apply_write(conn, write).await?;
     }
@@ -1822,6 +1886,133 @@ async fn commit_step_tx(
         records.push(append_draft(conn, draft).await?);
     }
     Ok(records)
+}
+
+/// Checks the table and column names of one precondition.
+fn validate_precondition(condition: &Precondition) -> Result<()> {
+    if let Precondition::RowExists { table, filters, .. } = condition {
+        if !is_doc_table(table)
+            || filters.is_empty()
+            || !filters.iter().all(|(column, _)| is_identifier(column))
+        {
+            return Err(doc_error(
+                ErrorCode::InvalidArg,
+                "非法的表名或列名",
+                "只能检查文档任务表的合法列",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Evaluates one precondition on the rows of the open transaction.
+async fn check_precondition(conn: &Connection, condition: &Precondition) -> Result<()> {
+    match condition {
+        Precondition::RowExists {
+            table,
+            filters,
+            code,
+            message,
+            hint,
+        } => {
+            let (clause, bound) = where_clause(filters, 1);
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE {clause}");
+            if query_i64(conn, sql.as_str(), bound).await? == 0 {
+                return Err(doc_error(*code, message, hint));
+            }
+        }
+        Precondition::NoApplyingPlan { task_id } => {
+            let applying = query_i64(
+                conn,
+                "SELECT COUNT(*) FROM doc_task_plans WHERE task_id = ?1 AND status = ?2",
+                params![task_id.as_str(), PlanStatus::Applying.as_str()],
+            )
+            .await?;
+            if applying > 0 {
+                return Err(doc_error(
+                    ErrorCode::GuardFailed,
+                    "存在正在应用的方案，请先恢复",
+                    "检查守卫条件后重试",
+                ));
+            }
+        }
+        Precondition::NoDependencyPath { from, to } => {
+            let rows = text_rows(
+                conn,
+                "SELECT task_id, depends_on FROM doc_task_deps",
+                (),
+                2,
+            )
+            .await?;
+            let mut next: HashMap<String, Vec<String>> = HashMap::new();
+            for row in rows {
+                next.entry(row[0].clone()).or_default().push(row[1].clone());
+            }
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            let mut pending = vec![from.clone()];
+            while let Some(node) = pending.pop() {
+                if node == *to {
+                    return Err(cycle_error().into());
+                }
+                if seen.insert(node.clone()) {
+                    pending.extend(next.get(&node).into_iter().flatten().cloned());
+                }
+            }
+        }
+        Precondition::LineageNotConfirmed { old_file_id } => {
+            let confirmed = query_i64(
+                conn,
+                "SELECT COUNT(*) FROM doc_file_lineage WHERE old_file_id = ?1 AND state = 'confirmed'",
+                params![old_file_id.as_str()],
+            )
+            .await?;
+            if confirmed > 0 {
+                return Err(doc_error(
+                    ErrorCode::GuardFailed,
+                    "旧文件已有确认的谱系",
+                    "旧文件只能对应一个新文件",
+                ));
+            }
+        }
+        Precondition::TaskContentHash { task_id, expected } => {
+            let row = text_rows(
+                conn,
+                "SELECT t.title, t.description, m.anchor_id, CAST(m.priority AS TEXT), m.owner, m.visibility FROM doc_tasks t JOIN doc_task_meta m ON m.task_id = t.id WHERE t.id = ?1",
+                params![task_id.as_str()],
+                6,
+            )
+            .await?;
+            let Some(row) = row.into_iter().next() else {
+                return Err(doc_error(ErrorCode::NotFound, "未找到任务", "确认任务 ID"));
+            };
+            let deps: Vec<String> = text_rows(
+                conn,
+                "SELECT depends_on FROM doc_task_deps WHERE task_id = ?1",
+                params![task_id.as_str()],
+                1,
+            )
+            .await?
+            .into_iter()
+            .map(|mut dep| dep.remove(0))
+            .collect();
+            let priority: i64 = row[3].parse().map_err(|_| {
+                doc_error(
+                    ErrorCode::Integrity,
+                    "存储的取值不合法",
+                    "运行 doc verify 检查数据库",
+                )
+            })?;
+            let current = task_edit_hash(&row[0], &row[1], &row[2], priority, &row[4], &row[5], &deps);
+            if current != *expected {
+                return Err(doc_error(
+                    ErrorCode::StaleSubject,
+                    "展示后主体已变化",
+                    "重新查看后再确认",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn conflict() -> anyhow::Error {
@@ -1979,6 +2170,72 @@ async fn backfill_tx(conn: &Connection, now: &str) -> Result<BackfillReport> {
 
     next_counter_tx(conn, "backfill_v4").await?;
     Ok(report)
+}
+
+/// True when `backfill_tx` would import something, or when the backfill never ran. Reads only;
+/// the checks mirror the steps of `backfill_tx`.
+async fn backfill_pending(conn: &Connection) -> Result<bool> {
+    let runs = query_opt_i64(
+        conn,
+        "SELECT value FROM doc_counters WHERE name = 'backfill_v4'",
+        (),
+    )
+    .await?;
+    if runs.unwrap_or(0) == 0 {
+        return Ok(true);
+    }
+    for sql in [
+        "SELECT COUNT(*) FROM doc_tasks t WHERE NOT EXISTS (SELECT 1 FROM doc_anchors a WHERE a.file_id = t.file_id AND a.base_version_id = t.base_version_id AND a.section_key = t.anchor_section)",
+        "SELECT COUNT(*) FROM annotations n WHERE NOT EXISTS (SELECT 1 FROM doc_anchors a WHERE a.file_id = n.file_id AND a.base_version_id = n.base_version_id AND a.section_key = n.section_key)",
+        "SELECT COUNT(*) FROM doc_tasks t WHERE NOT EXISTS (SELECT 1 FROM doc_task_meta m WHERE m.task_id = t.id)",
+        "SELECT COUNT(*) FROM annotations a WHERE NOT EXISTS (SELECT 1 FROM doc_annotation_meta m WHERE m.annotation_id = a.id)",
+    ] {
+        if query_i64(conn, sql, ()).await? > 0 {
+            return Ok(true);
+        }
+    }
+    let imported: BTreeSet<String> = text_rows(
+        conn,
+        "SELECT id FROM doc_task_events WHERE id LIKE 'legacy:%'",
+        (),
+        1,
+    )
+    .await?
+    .into_iter()
+    .map(|mut row| row.remove(0))
+    .collect();
+    let governance = text_rows(conn, "SELECT id FROM governance_events", (), 1).await?;
+    if governance
+        .iter()
+        .any(|row| !imported.contains(&format!("{LEGACY_ID_PREFIX}{}", row[0])))
+    {
+        return Ok(true);
+    }
+    let legacy_status = text_rows(
+        conn,
+        "SELECT t.id, t.status FROM doc_tasks t JOIN doc_task_meta m ON m.task_id = t.id WHERE m.source_kind = 'legacy'",
+        (),
+        2,
+    )
+    .await?;
+    for row in legacy_status {
+        let imported = query_i64(
+            conn,
+            "SELECT COUNT(*) FROM doc_task_events WHERE task_id = ?1 AND kind = 'dt.task.imported'",
+            params![row[0].as_str()],
+        )
+        .await?;
+        let replayed = query_text(
+            conn,
+            "SELECT to_status FROM doc_task_events WHERE task_id = ?1 AND to_status <> '' ORDER BY seq DESC LIMIT 1",
+            params![row[0].as_str()],
+        )
+        .await?;
+        if imported == 0 || replayed.as_deref() != Some(row[1].as_str()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn imported_draft(task_id: &str, file_id: &str, status: &str, now: &str) -> Draft {

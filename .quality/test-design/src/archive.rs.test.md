@@ -17,6 +17,7 @@ Inline unit tests in `src/archive.rs` use a temporary store root and temporary f
 | TC-1040 | `put_bytes` of 100 zero bytes, then `load_bytes` with a limit of 99 bytes. | `load_bytes` fails with `object exceeds bounded read limit`. | src/archive.rs::ut_cas_03_limit |
 | TC-1041 | `put_file` of a file; the object file is truncated to half its length; `put_file` of the same file again; `load_bytes`. | The second call succeeds and `load_bytes` returns the original bytes. | src/archive.rs::ut_cas_04_put_file_replaces_a_damaged_object |
 | TC-1052 | `put_bytes` of a byte string; the object file is overwritten with garbage; `put_bytes` of the same bytes again; `load_bytes`. | The second call returns the same hash and `load_bytes` returns the original bytes. | src/archive.rs::ut_cas_05_put_bytes_replaces_a_damaged_object |
+| CAS-6 | `put_bytes`; `verify_object`; overwrite the object with other compressed bytes; `verify_object`; evict; `verify_object`; `verify_object("../evil")`. | true, then false, then false; the malformed hash fails. | src/archive.rs::ut_cas_06_verify_object_streams_and_reports_damage |
 
 ## Boundary & Failure Cases
 

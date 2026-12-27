@@ -10,3 +10,15 @@
 *.pem
 *.key
 *.p12
+
+# Generated coverage and QA artefacts
+lcov.info
+**/lcov.info
+.quality/coverage/
+parse_cov.py
+**/parse_cov.py
+
+# Playwright e2e artefacts
+tests/e2e/node_modules/
+tests/e2e/test-results/
+tests/e2e/playwright-report/

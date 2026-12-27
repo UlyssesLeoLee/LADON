@@ -87,7 +87,7 @@ Lengths count Unicode scalar values. The constants are: task title 1 to 200; tas
 
 ### Hashes
 
-`sha256_hex(bytes) -> String` returns 64 lowercase hexadecimal digits. `GENESIS_PREV_HASH` is 64 `0` characters.
+`sha256_hex(bytes) -> String` returns 64 lowercase hexadecimal digits. `task_edit_hash(title, description, anchor_id, priority, owner, visibility, depends_on) -> String` is the SHA-256 of the JSON array `[title, description, anchor_id, priority, owner, visibility, sorted depends_on]`: the subject hash of a task edit, computed by the service on its read rows and by the store inside the edit's write transaction. `cycle_error()` (crate-visible) is the `E_DEP_CYCLE` error of `schedule_batches`, which the store's in-transaction cycle check returns as well. `GENESIS_PREV_HASH` is 64 `0` characters.
 
 - `event_hash(&EventFields)`: the SHA-256 of `serde_json::to_vec` of the tuple `(prev_hash, id, task_id, file_id, subject_kind, subject_id, kind, from_status, to_status, actor, actor_kind, session, claimed_session, payload_json, timestamp)`, each a string, in that order. The payload text is used as stored.
 - `plan_hash(&PlanFields)`: the SHA-256 of `serde_json::to_vec` of `(task_id, plan_no, summary, edit_kind, target_file_id, target_section, new_text, expected_hash, result_hash)`, where `plan_no` is an integer and the others are strings.

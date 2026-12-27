@@ -41,6 +41,7 @@ Verification runs in the CI job `release.yml` (`cargo test --locked --all-target
 | Repeated reconciliation produces no duplicate event | TC-907 |
 | A move candidate is confirmed only by a human; after confirmation the task list follows the new path | TC-908 |
 | Section-overlap candidates follow the 800 per mille rule over outline entries and a rejected pair is not proposed again | TC-909 |
+| Decisions re-check their subject inside the write transaction: an anchor decision prepared before the anchor changed fails `E_STALE_SUBJECT`; a second confirmation of another move of the same old file, or of a decided row, fails `E_GUARD_FAILED` and the first successor stays the only one | `tests/it_doctask_concurrency.rs`: `it_049_stale_anchor_decision_is_refused`, `it_049_stale_lineage_confirmations_keep_one_successor` |
 
 ## Boundary & Failure Cases
 

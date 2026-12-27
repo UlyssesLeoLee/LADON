@@ -2,9 +2,13 @@
 mod rc_tool;
 
 fn main() {
+    // Declaring inputs replaces Cargo's default "rerun on any package change"; list every file this script reads.
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build/rc_tool.rs");
+    println!("cargo:rerun-if-changed=native/shell_menu.cpp");
     rc_tool::compile_icon_if_windows();
-    #[cfg(target_os = "windows")]
-    {
+    // A build script runs on the host, so `cfg!(target_os)` names the host; the target comes from Cargo.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         cc::Build::new()
             .cpp(true)
             .file("native/shell_menu.cpp")

@@ -37,10 +37,25 @@ pub fn spawn_shell_host(root:&Path,path:&Path) -> Result<i32> {
     Ok(status.code().unwrap_or(1))
 }
 
+/// Removes the Win32 verbatim prefix that `canonicalize` adds: `\\?\UNC\server\share` becomes
+/// `\\server\share` and `\\?\C:\x` becomes `C:\x`. Explorer does not accept the verbatim form.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn strip_verbatim_prefix(path:&str)->String {
+    if let Some(rest)=path.strip_prefix(r"\\?\UNC\") { return format!(r"\\{rest}"); }
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
+/// The exact command-line text for `explorer.exe /select,"<path>"`. It must be passed raw: the
+/// standard argument quoting would turn the inner quotes into `\"`, which Explorer does not parse.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn explorer_select_arg(path:&Path)->String {
+    format!("/select,\"{}\"",strip_verbatim_prefix(&path.to_string_lossy()))
+}
+
 #[cfg(windows)]
 pub fn open_in_explorer(path:&Path)->Result<()> {
-    let argument=format!("/select,\"{}\"",path.to_string_lossy());
-    Command::new("explorer.exe").arg(argument).spawn()?;
+    use std::os::windows::process::CommandExt;
+    Command::new("explorer.exe").raw_arg(explorer_select_arg(path)).spawn()?;
     Ok(())
 }
 #[cfg(not(windows))]
@@ -72,6 +87,16 @@ mod tests {
         let result = ShellResult::ExecutedOrDismissed;
         let debug_str = format!("{:?}", result);
         assert!(debug_str.contains("ExecutedOrDismissed"));
+    }
+
+    #[test]
+    fn ut_shell_explorer_select_arg_strips_verbatim_prefix() {
+        assert_eq!(strip_verbatim_prefix(r"\\?\C:\a b\c.txt"), r"C:\a b\c.txt");
+        assert_eq!(strip_verbatim_prefix(r"\\?\UNC\server\share\x.txt"), r"\\server\share\x.txt");
+        assert_eq!(strip_verbatim_prefix(r"C:\plain.txt"), r"C:\plain.txt");
+        assert_eq!(strip_verbatim_prefix(r"\\server\share\x.txt"), r"\\server\share\x.txt");
+        assert_eq!(explorer_select_arg(Path::new(r"\\?\C:\a b\c.txt")), "/select,\"C:\\a b\\c.txt\"");
+        assert_eq!(explorer_select_arg(Path::new(r"\\?\UNC\srv\sh\d.md")), "/select,\"\\\\srv\\sh\\d.md\"");
     }
 
     #[cfg(not(windows))]

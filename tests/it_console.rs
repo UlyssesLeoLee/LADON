@@ -368,11 +368,14 @@ async fn tc989_inbox_hash_binding_exact_handle_and_stale_subject_re_display() {
                         .await
                         .unwrap();
                     let card = s.show_task(&t2.handle).await.unwrap();
-                    let expected = ladon_explorer::doctask_service::task_content_hash(
+                    // `edit_task` compares the edit hash, which also covers owner and visibility.
+                    let expected = ladon_explorer::doctask_model::task_edit_hash(
                         &card.task.title,
                         &card.task.description,
                         &card.task.anchor_id,
                         card.task.priority,
+                        &card.task.owner,
+                        &card.task.visibility,
                         &[],
                     );
                     s.edit_task(

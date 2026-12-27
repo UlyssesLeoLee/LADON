@@ -1,5 +1,15 @@
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+
+/// Debug placeholder for a secret: shows whether one is set, never its value.
+fn redacted(secret: &Option<String>) -> &'static str {
+    match secret {
+        Some(_) => "Some(<redacted>)",
+        None => "None",
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDiscoveryConfig {
@@ -10,9 +20,9 @@ pub struct FileDiscoveryConfig {
     pub vector_index: VectorIndexConfig,
     pub lexical_index: LexicalIndexConfig,
     pub search: SearchConfig,
+    pub reranker: RerankerConfig,
     pub watcher: WatcherConfig,
     pub a2a: A2AConfig,
-    pub reranker: RerankerConfig,
 }
 
 impl Default for FileDiscoveryConfig {
@@ -25,14 +35,14 @@ impl Default for FileDiscoveryConfig {
             vector_index: VectorIndexConfig::default(),
             lexical_index: LexicalIndexConfig::default(),
             search: SearchConfig::default(),
+            reranker: RerankerConfig::default(),
             watcher: WatcherConfig::default(),
             a2a: A2AConfig::default(),
-            reranker: RerankerConfig::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct EmbeddingConfig {
     pub provider: EmbeddingProviderType,
     pub model_name: String,
@@ -44,6 +54,24 @@ pub struct EmbeddingConfig {
     pub remote_api_key: Option<String>,
     pub pooling: PoolingStrategy,
     pub normalize: bool,
+}
+
+// Manual Debug: `remote_api_key` must never reach logs or error text.
+impl fmt::Debug for EmbeddingConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddingConfig")
+            .field("provider", &self.provider)
+            .field("model_name", &self.model_name)
+            .field("dimension", &self.dimension)
+            .field("batch_size", &self.batch_size)
+            .field("max_seq_len", &self.max_seq_len)
+            .field("local_model_path", &self.local_model_path)
+            .field("remote_api_base", &self.remote_api_base)
+            .field("remote_api_key", &format_args!("{}", redacted(&self.remote_api_key)))
+            .field("pooling", &self.pooling)
+            .field("normalize", &self.normalize)
+            .finish()
+    }
 }
 
 impl Default for EmbeddingConfig {
@@ -194,7 +222,7 @@ impl Default for WatcherConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct A2AConfig {
     pub discovery_addr: String,
     pub discovery_port: u16,
@@ -202,6 +230,37 @@ pub struct A2AConfig {
     pub ttl_seconds: u64,
     pub max_peers: usize,
     pub query_timeout_ms: u64,
+    /// Interface the TCP server and the discovery receiver bind to. Loopback by default.
+    #[serde(default = "default_a2a_bind_addr")]
+    pub bind_addr: IpAddr,
+    /// Explicit opt-in required before `bind_addr` may be a non-loopback address.
+    #[serde(default)]
+    pub allow_non_loopback: bool,
+    /// Shared secret every TCP request must carry. Required when bound to a non-loopback
+    /// address; checked whenever it is set.
+    #[serde(default)]
+    pub auth_token: Option<String>,
+}
+
+fn default_a2a_bind_addr() -> IpAddr {
+    IpAddr::V4(Ipv4Addr::LOCALHOST)
+}
+
+// Manual Debug: `auth_token` must never reach logs or error text.
+impl fmt::Debug for A2AConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("A2AConfig")
+            .field("discovery_addr", &self.discovery_addr)
+            .field("discovery_port", &self.discovery_port)
+            .field("tcp_port", &self.tcp_port)
+            .field("ttl_seconds", &self.ttl_seconds)
+            .field("max_peers", &self.max_peers)
+            .field("query_timeout_ms", &self.query_timeout_ms)
+            .field("bind_addr", &self.bind_addr)
+            .field("allow_non_loopback", &self.allow_non_loopback)
+            .field("auth_token", &format_args!("{}", redacted(&self.auth_token)))
+            .finish()
+    }
 }
 
 impl Default for A2AConfig {
@@ -213,11 +272,14 @@ impl Default for A2AConfig {
             ttl_seconds: 300,
             max_peers: 50,
             query_timeout_ms: 5000,
+            bind_addr: default_a2a_bind_addr(),
+            allow_non_loopback: false,
+            auth_token: None,
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct RerankerConfig {
     pub provider: RerankerProviderType,
     pub model_name: String,
@@ -226,6 +288,21 @@ pub struct RerankerConfig {
     pub remote_api_key: Option<String>,
     pub max_seq_len: usize,
     pub batch_size: usize,
+}
+
+// Manual Debug: `remote_api_key` must never reach logs or error text.
+impl fmt::Debug for RerankerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RerankerConfig")
+            .field("provider", &self.provider)
+            .field("model_name", &self.model_name)
+            .field("local_model_path", &self.local_model_path)
+            .field("remote_api_base", &self.remote_api_base)
+            .field("remote_api_key", &format_args!("{}", redacted(&self.remote_api_key)))
+            .field("max_seq_len", &self.max_seq_len)
+            .field("batch_size", &self.batch_size)
+            .finish()
+    }
 }
 
 impl Default for RerankerConfig {
@@ -248,4 +325,53 @@ pub enum RerankerProviderType {
     LocalCrossEncoder,
     LlmBased,
     Custom,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_redacts_api_keys_and_token() {
+        let embedding = EmbeddingConfig {
+            remote_api_key: Some("sk-embed-secret".to_string()),
+            ..EmbeddingConfig::default()
+        };
+        let reranker = RerankerConfig {
+            remote_api_key: Some("sk-rerank-secret".to_string()),
+            ..RerankerConfig::default()
+        };
+        let a2a = A2AConfig {
+            auth_token: Some("a2a-shared-secret".to_string()),
+            ..A2AConfig::default()
+        };
+        let all = format!(
+            "{:?} {:?} {:?}",
+            FileDiscoveryConfig { embedding, reranker, a2a, ..FileDiscoveryConfig::default() },
+            EmbeddingConfig::default(),
+            RerankerConfig::default()
+        );
+        assert!(!all.contains("sk-embed-secret"));
+        assert!(!all.contains("sk-rerank-secret"));
+        assert!(!all.contains("a2a-shared-secret"));
+        assert!(all.contains("<redacted>"));
+        assert!(all.contains("remote_api_key: None"));
+    }
+
+    #[test]
+    fn a2a_defaults_to_loopback_without_opt_in() {
+        let config = A2AConfig::default();
+        assert!(config.bind_addr.is_loopback());
+        assert!(!config.allow_non_loopback);
+        assert!(config.auth_token.is_none());
+    }
+
+    #[test]
+    fn a2a_config_without_new_fields_deserializes_to_loopback() {
+        let json = r#"{"discovery_addr":"239.255.0.1","discovery_port":5353,"tcp_port":5354,
+            "ttl_seconds":300,"max_peers":50,"query_timeout_ms":5000}"#;
+        let config: A2AConfig = serde_json::from_str(json).unwrap();
+        assert!(config.bind_addr.is_loopback());
+        assert!(!config.allow_non_loopback);
+    }
 }
