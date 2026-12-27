@@ -63,6 +63,8 @@ export component Pill inherits Rectangle {
 
 export component MenuRow inherits Rectangle {
     in property <string> label;
+    // The keyboard shortcut of the item, shown at the right edge; empty when the item has none.
+    in property <string> shortcut;
     in property <bool> disabled: false;
     callback clicked();
 
@@ -79,6 +81,18 @@ export component MenuRow inherits Rectangle {
         color: root.disabled ? Palette.header-text : Palette.text;
         vertical-alignment: center;
         overflow: elide;
+    }
+
+    Text {
+        x: 10px;
+        width: root.width - 20px;
+        height: root.height;
+        text: root.shortcut;
+        font-size: 12px;
+        color: Palette.header-text;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        visible: root.shortcut != "";
     }
 
     touch := TouchArea {

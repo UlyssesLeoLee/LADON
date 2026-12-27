@@ -393,6 +393,9 @@ export component AppWindow inherits Window {
     callback open-about();
     callback close-about();
     callback refresh-folder();
+    // Back and forward through the folders of the listing: the mouse side buttons and Alt+Left, Alt+Right.
+    callback history-back();
+    callback history-forward();
     callback open-drive(string);
     callback cloud-activate(int);
     callback cloud-download(int);
@@ -439,7 +442,7 @@ export component AppWindow inherits Window {
     }
 
     // View state that only the window itself uses.
-    property <int> section: 0;
+    in-out property <int> section: 0;
     // The doc task and FileSpace pages read the workspace whenever they are opened.
     changed section => {
         if (root.section == 1 && root.workspace-open) { root.load-doc-tasks(); }
@@ -574,6 +577,17 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
 
+        // Back and forward buttons over empty space. It sits under the layout, so every control above takes its
+        // own presses first; the rows and panes that have a touch area handle the buttons themselves.
+        TouchArea {
+            width: root.width;
+            height: root.height;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.back) { root.history-back(); }
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.forward) { root.history-forward(); }
+            }
+        }
+
         key-pressed(event) => {
             // An open dialog owns the keyboard: Return confirms it, Escape cancels it, Tab stays inside it.
             if (root.name-mode != 0 || root.confirm-mode != 0) {
@@ -607,6 +621,25 @@ export component AppWindow inherits Window {
                 root.show-files();
                 search-input.focus();
                 return accept;
+            }
+            // The folder shortcuts below stay off while a dialog is open, so they cannot act behind it.
+            if (root.name-mode == 0 && root.confirm-mode == 0) {
+                if (event.modifiers.alt && event.text == Key.LeftArrow) {
+                    root.history-back();
+                    return accept;
+                }
+                if (event.modifiers.alt && event.text == Key.RightArrow) {
+                    root.history-forward();
+                    return accept;
+                }
+                if (event.modifiers.alt && event.text == Key.UpArrow && root.workspace-open && root.current-dir != "") {
+                    root.go-up();
+                    return accept;
+                }
+                if (event.text == Key.F5 && root.workspace-open) {
+                    root.refresh-folder();
+                    return accept;
+                }
             }
             reject
         }
@@ -856,6 +889,10 @@ export component AppWindow inherits Window {
                                             height: 100%;
                                             clicked => { root.tree-selected = index; }
                                             double-clicked => { root.tree-open(index); }
+                                            pointer-event(event) => {
+                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.back) { root.history-back(); }
+                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.forward) { root.history-forward(); }
+                                            }
                                         }
                                         HorizontalLayout {
                                             padding-left: 4px + node.depth * 16px;
@@ -884,6 +921,10 @@ export component AppWindow inherits Window {
                                             height: 100%;
                                             enabled: node.expandable;
                                             clicked => { root.tree-toggle(index); }
+                                            pointer-event(event) => {
+                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.back) { root.history-back(); }
+                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.forward) { root.history-forward(); }
+                                            }
                                         }
                                     }
                                 }
@@ -944,6 +985,10 @@ export component AppWindow inherits Window {
                                     height: 100%;
                                     clicked => { root.cloud-selected = index; }
                                     double-clicked => { root.cloud-activate(index); }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.back) { root.history-back(); }
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.forward) { root.history-forward(); }
+                                    }
                                 }
 
                                 HorizontalLayout {
@@ -1030,6 +1075,10 @@ export component AppWindow inherits Window {
                                     height: 100%;
                                     clicked => { root.drive-selected = index; }
                                     double-clicked => { root.open-drive(drive.path); }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.back) { root.history-back(); }
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.forward) { root.history-forward(); }
+                                    }
                                 }
 
                                 HorizontalLayout {
@@ -1217,6 +1266,53 @@ export component AppWindow inherits Window {
                                         root.go-up();
                                         return accept;
                                     }
+                                    // Shortcuts of the selected row. They match the context menu, which shows them.
+                                    if (event.text == Key.Home && root.folder-items.length > 0) {
+                                        root.select-row(0);
+                                        folder-list.ensure-row-visible(0, ScrollBehavior.instant);
+                                        return accept;
+                                    }
+                                    if (event.text == Key.End && root.folder-items.length > 0) {
+                                        root.select-row(root.folder-items.length - 1);
+                                        folder-list.ensure-row-visible(root.folder-items.length - 1, ScrollBehavior.instant);
+                                        return accept;
+                                    }
+                                    if (event.modifiers.control && (event.text == "c" || event.text == "C") && root.item-ready) {
+                                        root.copy-selected();
+                                        return accept;
+                                    }
+                                    if (event.text == Key.F2 && root.item-ready && !root.selected-tracked) {
+                                        root.dialog-text = root.selected-name;
+                                        root.name-mode = 2;
+                                        return accept;
+                                    }
+                                    if (event.text == Key.Delete && root.item-ready) {
+                                        root.confirm-mode = 1;
+                                        return accept;
+                                    }
+                                    if (event.modifiers.control && (event.text == "r" || event.text == "R") && root.file-ready && root.selected-can-record) {
+                                        root.capture-selected();
+                                        return accept;
+                                    }
+                                    if (event.modifiers.control && (event.text == "h" || event.text == "H") && root.selected >= 0 && root.selected-tracked && !root.selected-is-folder) {
+                                        root.open-history();
+                                        return accept;
+                                    }
+                                    if (event.modifiers.control && event.modifiers.shift && (event.text == "n" || event.text == "N") && root.file-ready && root.selected-can-record && root.nas-folder != "") {
+                                        root.archive-file(root.selected-path, "nas");
+                                        return accept;
+                                    }
+                                    if (event.modifiers.control && event.modifiers.shift && (event.text == "g" || event.text == "G") && root.file-ready && root.selected-can-record && root.google-token-set) {
+                                        root.archive-file(root.selected-path, "google");
+                                        return accept;
+                                    }
+                                    if ((event.text == Key.F10 && event.modifiers.shift) || event.text == Key.Menu) {
+                                        if (root.selected >= 0) {
+                                            root.menu-row = root.selected;
+                                            root.menu-open = true;
+                                            return accept;
+                                        }
+                                    }
                                     reject
                                 }
                             }
@@ -1239,6 +1335,8 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.back) { root.history-back(); }
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.forward) { root.history-forward(); }
                                             if (event.kind == PointerEventKind.down) {
                                                 list-scope.focus();
                                                 root.select-row(index);
@@ -2269,6 +2367,7 @@ export component AppWindow inherits Window {
                 spacing: 1px;
                 MenuRow {
                     label: "打开";
+                    shortcut: "Enter";
                     disabled: root.selected < 0;
                     clicked => {
                         if (root.selected-is-folder) {
@@ -2280,9 +2379,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 MenuRow { label: "打开方式"; disabled: !root.file-ready; clicked => { root.open-with-selected(); root.close-overlays(); } }
-                MenuRow { label: "复制"; disabled: !root.item-ready; clicked => { root.copy-selected(); root.close-overlays(); } }
+                MenuRow { label: "复制"; shortcut: "Ctrl+C"; disabled: !root.item-ready; clicked => { root.copy-selected(); root.close-overlays(); } }
                 MenuRow {
                     label: "重命名";
+                    shortcut: "F2";
                     disabled: !root.item-ready || root.selected-tracked;
                     clicked => {
                         root.dialog-text = root.selected-name;
@@ -2293,6 +2393,7 @@ export component AppWindow inherits Window {
                 MenuRow { label: "压缩为 ZIP"; disabled: !root.item-ready; clicked => { root.compress-selected(); root.close-overlays(); } }
                 MenuRow {
                     label: "删除";
+                    shortcut: "Delete";
                     disabled: !root.item-ready;
                     clicked => {
                         root.confirm-mode = 1;
@@ -2302,6 +2403,7 @@ export component AppWindow inherits Window {
                 Rectangle { height: 9px; }
                 MenuRow {
                     label: "查看完整历史";
+                    shortcut: "Ctrl+H";
                     disabled: root.selected < 0 || !root.selected-tracked || root.selected-is-folder;
                     clicked => { root.open-history(); root.close-overlays(); }
                 }
@@ -2324,7 +2426,8 @@ export component AppWindow inherits Window {
                 }
                 MenuRow {
                     label: "添加到 NAS 目录";
-                    disabled: !root.file-ready || !root.selected-tracked || root.nas-folder == "";
+                    shortcut: "Ctrl+Shift+N";
+                    disabled: !root.file-ready || !root.selected-can-record || root.nas-folder == "";
                     clicked => {
                         root.archive-file(root.selected-path, "nas");
                         root.close-overlays();
@@ -2332,7 +2435,8 @@ export component AppWindow inherits Window {
                 }
                 MenuRow {
                     label: "添加到谷歌网盘目录";
-                    disabled: !root.file-ready || !root.selected-tracked || !root.google-token-set;
+                    shortcut: "Ctrl+Shift+G";
+                    disabled: !root.file-ready || !root.selected-can-record || !root.google-token-set;
                     clicked => {
                         root.archive-file(root.selected-path, "google");
                         root.close-overlays();
@@ -2361,6 +2465,7 @@ export component AppWindow inherits Window {
                 spacing: 1px;
                 MenuRow {
                     label: "打开";
+                    shortcut: "Enter";
                     disabled: root.selected < 0;
                     clicked => {
                         if (root.selected-is-folder) {
@@ -2372,9 +2477,10 @@ export component AppWindow inherits Window {
                     }
                 }
                 MenuRow { label: "打开方式"; disabled: !root.file-ready; clicked => { root.open-with-selected(); root.close-overlays(); } }
-                MenuRow { label: "复制"; disabled: !root.item-ready; clicked => { root.copy-selected(); root.close-overlays(); } }
+                MenuRow { label: "复制"; shortcut: "Ctrl+C"; disabled: !root.item-ready; clicked => { root.copy-selected(); root.close-overlays(); } }
                 MenuRow {
                     label: "重命名";
+                    shortcut: "F2";
                     disabled: !root.item-ready || root.selected-tracked;
                     clicked => {
                         root.dialog-text = root.selected-name;
@@ -2385,6 +2491,7 @@ export component AppWindow inherits Window {
                 MenuRow { label: "压缩为 ZIP"; disabled: !root.item-ready; clicked => { root.compress-selected(); root.close-overlays(); } }
                 MenuRow {
                     label: "删除";
+                    shortcut: "Delete";
                     disabled: !root.item-ready;
                     clicked => {
                         root.confirm-mode = 1;

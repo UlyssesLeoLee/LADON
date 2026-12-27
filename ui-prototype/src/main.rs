@@ -69,6 +69,8 @@ struct UiState {
     cloud_dir: String,
     /// Source of the rows in the cloud view: the Google Drive archive or the NAS folder archive.
     cloud_source: app::CloudSource,
+    /// Folders visited before and after the current one, for the back and forward steps.
+    history: model::FolderHistory,
     /// Version of a cloud program that waits for the run confirmation.
     cloud_pending: Option<String>,
     /// Set when an update check or install is sent, until its reply arrives. A failure is then shown on the update card too.
@@ -413,6 +415,16 @@ fn wire_callbacks(window: &AppWindow) {
         move || with_window(&weak, refresh_folder)
     });
 
+    window.on_history_back({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| step_history(ui, false))
+    });
+
+    window.on_history_forward({
+        let weak = weak.clone();
+        move || with_window(&weak, |ui| step_history(ui, true))
+    });
+
     window.on_close_about({
         let weak = weak.clone();
         move || with_window(&weak, |ui| ui.set_about_visible(false))
@@ -714,6 +726,7 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
 
     match reply {
         app::Reply::Opened { root } => {
+            UI.with(|state| state.borrow_mut().history.clear());
             ui.set_workspace_root(root.into());
             ui.set_workspace_open(true);
             ui.invoke_show_files();
@@ -733,6 +746,8 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
                 if ui.get_current_dir().as_str() != relative_dir.as_str() {
                     ui.set_search_text("".into());
                 }
+                let previous = ui.get_current_dir().to_string();
+                UI.with(|state| state.borrow_mut().history.arrived(&previous, &relative_dir));
                 ui.set_current_dir(relative_dir.into());
                 ui.set_truncated(truncated);
                 clear_selection(ui);
@@ -899,7 +914,11 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             set_status(ui, "已移入回收站", false);
             refresh_folder(ui);
         }
-        app::Reply::Archived { provider, .. } => set_status(ui, &format!("已归档到 {provider}"), false),
+        app::Reply::Archived { provider, .. } => {
+            set_status(ui, &format!("已归档到 {provider}"), false);
+            // The archive may have recorded the file first, so the listing is read again to show it as tracked.
+            refresh_folder(ui);
+        }
         app::Reply::Restored { relative_path, version_no } => {
             set_status(ui, &format!("已恢复为 v{version_no}"), false);
             refresh_folder(ui);
@@ -943,6 +962,7 @@ fn apply_reply(ui: &AppWindow, reply: app::Reply) {
             }
         }
         app::Reply::Failed { message, .. } => {
+            UI.with(|state| state.borrow_mut().history.cancel());
             if update_pending {
                 ui.set_update_status(message.as_str().into());
             }
@@ -1387,6 +1407,29 @@ fn apply_selection(ui: &AppWindow, selection: &Selection) {
     ui.set_selected_tracked(selection.tracked);
     ui.set_selected_sensitive(selection.sensitive);
     ui.set_selected_can_record(selection.can_record);
+}
+
+/// Goes back or forward one folder in the history of the folder listing: the mouse back and forward buttons,
+/// and Alt+Left and Alt+Right. The other pages have no history, so the step does nothing there.
+fn step_history(ui: &AppWindow, forward: bool) {
+    if !ui.get_workspace_open() || ui.get_page() != 0 || ui.get_section() != 0 {
+        return;
+    }
+    let current = ui.get_current_dir().to_string();
+    let target = UI.with(|state| {
+        let mut state = state.borrow_mut();
+        if forward {
+            state.history.begin_forward(&current)
+        } else {
+            state.history.begin_back(&current)
+        }
+    });
+    let Some(target) = target else {
+        return;
+    };
+    if !send_command(ui, app::Command::ListFolder { relative_dir: target }) {
+        UI.with(|state| state.borrow_mut().history.cancel());
+    }
 }
 
 fn go_up(ui: &AppWindow) {

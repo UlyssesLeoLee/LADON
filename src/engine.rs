@@ -6,6 +6,19 @@ use sha2::{Digest,Sha256};
 use std::{collections::{HashMap,HashSet},fs,io::{self,Read},path::{Path,PathBuf},sync::{Mutex,RwLock,atomic::{AtomicBool,AtomicUsize,Ordering}},time::{Duration,Instant}};
 
 const MAX_STRUCTURED_DIFF_BYTES:usize=8*1024*1024;
+/// Most section keys one version keeps in its changed-section list. A first version of a document with
+/// thousands of headings lists every section, which made the stored row and the window's text very large.
+/// The list is informational and the event hash does not cover it, so the rest is kept as a count.
+const MAX_STORED_SECTIONS:usize=200;
+
+fn bounded_sections(mut sections:Vec<String>)->Vec<String>{
+    if sections.len()>MAX_STORED_SECTIONS{
+        let rest=sections.len()-MAX_STORED_SECTIONS;
+        sections.truncate(MAX_STORED_SECTIONS);
+        sections.push(format!("…另有 {rest} 个小节"));
+    }
+    sections
+}
 const MAX_ARCHIVE_IN_MEMORY:usize=128*1024*1024;
 const LIVE_CHANGED_MESSAGE:&str="live file changed outside ledger; scan before restore";
 
@@ -382,6 +395,7 @@ impl Engine {
           else if size>MAX_STRUCTURED_DIFF_BYTES as u64 {vec!["LARGE_BINARY_OR_TEXT".into()]}
           else if !before.is_empty() && after==before {vec![]}
           else {diff::changed_sections(&before,&after,&ext)};
+        let sections=bounded_sections(sections);
         let (fid,vid,eid)=self.store.append_version(PendingVersion{path:relative,hash,size:size as i64,sections:sections.clone(),actor:actor.into(),reason:reason.into(),sensitive}).await?;
         Ok(CaptureResult{file_id:fid,version_id:Some(vid),event_id:Some(eid),status:"captured".into(),sensitive,changed_sections:sections})
     }
@@ -1024,6 +1038,17 @@ fn check_stage_location(stage_dir: &Path, path: &Path, label: &str) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_sections_keeps_the_first_keys_and_counts_the_rest() {
+        let short: Vec<String> = (0..3).map(|i| format!("H1:{i}#1")).collect();
+        assert_eq!(bounded_sections(short.clone()), short, "a short list is kept whole");
+        let long: Vec<String> = (0..MAX_STORED_SECTIONS + 5).map(|i| format!("H1:{i}#1")).collect();
+        let kept = bounded_sections(long.clone());
+        assert_eq!(kept.len(), MAX_STORED_SECTIONS + 1);
+        assert_eq!(kept[..MAX_STORED_SECTIONS], long[..MAX_STORED_SECTIONS]);
+        assert_eq!(kept.last().unwrap(), "…另有 5 个小节");
+    }
 
     #[tokio::test]
     async fn restore_rolls_back_when_live_file_changes_after_digest_check() {

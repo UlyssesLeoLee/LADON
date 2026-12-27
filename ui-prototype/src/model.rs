@@ -891,6 +891,138 @@ pub fn filter_rows(rows: &[BrowseRow], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// Most folders the history keeps on each side. The oldest are dropped first.
+const HISTORY_LIMIT: usize = 200;
+
+/// Folders visited before and after the current one, for the back and forward buttons and the keys that
+/// match them. A step waits for the listing it asks for: the stacks change only when that listing arrives,
+/// so a refused or failed step leaves the history as it was.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FolderHistory {
+    back: Vec<String>,
+    forward: Vec<String>,
+    pending: Option<HistoryStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HistoryStep {
+    target: String,
+    from: String,
+    forward: bool,
+}
+
+impl FolderHistory {
+    /// Forgets every visit, for example when another workspace opens.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The folder one step back from `current`, to be listed. None when there is nowhere to go back to.
+    pub fn begin_back(&mut self, current: &str) -> Option<String> {
+        let target = self.back.last()?.clone();
+        self.pending = Some(HistoryStep { target: target.clone(), from: current.to_string(), forward: false });
+        Some(target)
+    }
+
+    /// The folder one step forward from `current`, to be listed. None when there is nowhere to go forward to.
+    pub fn begin_forward(&mut self, current: &str) -> Option<String> {
+        let target = self.forward.last()?.clone();
+        self.pending = Some(HistoryStep { target: target.clone(), from: current.to_string(), forward: true });
+        Some(target)
+    }
+
+    /// Drops a step whose listing was not requested or failed.
+    pub fn cancel(&mut self) {
+        self.pending = None;
+    }
+
+    /// A listing of `dir` arrived while the window showed `previous`. It completes a pending step when it is
+    /// the step's folder; any other change of folder is a new visit, which clears the forward side.
+    pub fn arrived(&mut self, previous: &str, dir: &str) {
+        if let Some(step) = self.pending.take() {
+            if step.target == dir {
+                if step.forward {
+                    self.forward.pop();
+                    self.back.push(step.from);
+                } else {
+                    self.back.pop();
+                    self.forward.push(step.from);
+                }
+                return;
+            }
+        }
+        if previous != dir {
+            self.back.push(previous.to_string());
+            if self.back.len() > HISTORY_LIMIT {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn back_and_forward_walk_the_visited_folders() {
+        let mut history = FolderHistory::default();
+        history.arrived("", "a");
+        history.arrived("a", "a/b");
+        assert_eq!(history.begin_back("a/b").as_deref(), Some("a"));
+        history.arrived("a/b", "a");
+        assert_eq!(history.begin_forward("a").as_deref(), Some("a/b"));
+        history.arrived("a", "a/b");
+        assert_eq!(history.begin_forward("a/b"), None, "nothing is ahead after the forward step");
+    }
+
+    #[test]
+    fn a_new_visit_clears_the_forward_side() {
+        let mut history = FolderHistory::default();
+        history.arrived("", "a");
+        history.arrived("a", "a/b");
+        assert_eq!(history.begin_back("a/b").as_deref(), Some("a"));
+        history.arrived("a/b", "a");
+        history.arrived("a", "a/c");
+        assert_eq!(history.begin_forward("a/c"), None, "going to a new folder drops the forward folders");
+    }
+
+    #[test]
+    fn a_cancelled_or_failed_step_changes_nothing() {
+        let mut history = FolderHistory::default();
+        history.arrived("", "a");
+        history.arrived("a", "a/b");
+        assert_eq!(history.begin_back("a/b").as_deref(), Some("a"));
+        history.cancel();
+        assert_eq!(history.begin_back("a/b").as_deref(), Some("a"), "the folder is still behind");
+    }
+
+    #[test]
+    fn a_different_folder_while_a_step_waits_is_a_new_visit() {
+        let mut history = FolderHistory::default();
+        history.arrived("", "a");
+        history.arrived("a", "a/b");
+        assert_eq!(history.begin_back("a/b").as_deref(), Some("a"));
+        history.arrived("a/b", "a/c");
+        assert_eq!(history.begin_forward("a/c"), None);
+        assert_eq!(history.begin_back("a/c").as_deref(), Some("a/b"));
+    }
+
+    #[test]
+    fn history_keeps_only_the_most_recent_folders() {
+        let mut history = FolderHistory::default();
+        let mut previous = String::new();
+        for index in 0..HISTORY_LIMIT + 10 {
+            let next = format!("f{index}");
+            history.arrived(&previous, &next);
+            previous = next;
+        }
+        assert_eq!(history.back.len(), HISTORY_LIMIT);
+        assert_eq!(history.back.first().map(String::as_str), Some("f9"));
+    }
+}
+
 #[cfg(test)]
 mod refresh_tests {
     use super::*;

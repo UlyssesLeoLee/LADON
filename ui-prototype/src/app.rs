@@ -65,7 +65,6 @@ pub const MSG_DRIVE_INIT_FAILED: &str =
     "无法初始化该驱动器。请检查写入权限；访问系统盘等受保护位置时，请以管理员身份运行 LADON。";
 pub const MSG_LIST_FAILED: &str = "无法读取该文件夹。";
 pub const MSG_CAPTURE_FAILED: &str = "无法记录该文件，请稍后重试。";
-pub const MSG_NOT_RECORDED: &str = "这个文件还没有记录。请先右键选择“记录此文件”，再添加到网盘或 NAS。";
 pub const MSG_HISTORY_FAILED: &str = "无法读取该文件的历史。";
 pub const MSG_DIFF_FAILED: &str = "无法读取这两个版本的内容。";
 pub const MSG_INTERNAL: &str = "内部错误，操作未能完成。请重试；若再次出现，请重新打开应用。";
@@ -1840,13 +1839,30 @@ async fn archive_version(state: &mut State, version_id: &str, target: &ArchiveTa
     }
 }
 
-/// Archives the latest recorded version of a file. A file that has not been recorded has no version yet,
-/// so it is refused with the message that asks for the record first.
+/// Archives the latest version of a file. A file that is not recorded yet is recorded first, so that it
+/// has a version to archive, the way the "添加到" items of the context menu expect.
 async fn archive_file(state: &mut State, relative_path: &str, target: &ArchiveTarget) -> Reply {
     let relative = match checked_relative(relative_path) {
         Ok(relative) => relative,
         Err(reply) => return reply,
     };
+    let tracked = {
+        let engine = match workspace(state) {
+            Ok(engine) => engine,
+            Err(reply) => return reply,
+        };
+        match engine.store.find_path(&relative).await {
+            Ok(Some(file)) => !file.deleted,
+            Ok(None) => false,
+            Err(_) => return failed(FailKind::Kernel, MSG_ARCHIVE_FAILED),
+        }
+    };
+    if !tracked {
+        match capture_file(state, relative_path).await {
+            Reply::Captured { .. } => {}
+            other => return other,
+        }
+    }
     let engine = match workspace(state) {
         Ok(engine) => engine,
         Err(reply) => return reply,
@@ -1858,7 +1874,7 @@ async fn archive_file(state: &mut State, relative_path: &str, target: &ArchiveTa
     };
     let version = match engine.store.latest_version(&file.id).await {
         Ok(Some(version)) => version,
-        Ok(None) => return failed(FailKind::NotFound, MSG_NOT_RECORDED),
+        Ok(None) => return failed(FailKind::Kernel, MSG_ARCHIVE_FAILED),
         Err(_) => return failed(FailKind::Kernel, MSG_ARCHIVE_FAILED),
     };
     archive_version(state, &version.id, target).await

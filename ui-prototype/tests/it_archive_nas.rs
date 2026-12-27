@@ -288,3 +288,48 @@ fn test_state() -> ladon_ui_prototype::app::State {
     });
     ladon_ui_prototype::app::State::new()
 }
+
+#[tokio::test]
+async fn it_664_archive_file_records_an_untracked_file_first() {
+    let _guard = SERIAL.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let ws = tempfile::tempdir().unwrap();
+    let dir = canonical(ws.path());
+    let nas = tempfile::tempdir().unwrap();
+    let nas_dir = canonical(nas.path());
+    fs::write(dir.join("fresh.txt"), "never recorded before").unwrap();
+    fs::write(dir.join("secret.txt"), "classified").unwrap();
+    fs::write(dir.join(".LADONignore"), "secret.txt\n").unwrap();
+    let settings = tempfile::tempdir().unwrap();
+    std::env::set_var("LADON_ARCHIVE_KEY_HEX", KEY);
+    let mut state = test_state();
+    use_settings(&mut state, settings.path(), "personal_app_data", true).await;
+    init(&mut state, &dir).await;
+    let nas_target = ArchiveTarget::Nas { folder: nas_dir.to_string_lossy().into_owned() };
+
+    // The file has no record yet: the archive records it first, then archives that version.
+    match app::handle(
+        &mut state,
+        Command::ArchiveFile { relative_path: "fresh.txt".to_string(), target: nas_target.clone() },
+    )
+    .await
+    {
+        Reply::Archived { provider, .. } => assert_eq!(provider, "nas"),
+        other => panic!("expected Archived for an untracked file, got {other:?}"),
+    }
+    let store = Store::new(dir.join(".ladon").join("meta.turso"));
+    let recorded = store.find_path("fresh.txt").await.unwrap().expect("the file is recorded by the archive");
+    assert_eq!(recorded.version_no, 1);
+    assert!(!files_under(&nas_dir).is_empty(), "the archive object is written to the NAS folder");
+
+    // A sensitive file is still refused by the archive, and the refusal names the reason.
+    assert_failed(
+        app::handle(
+            &mut state,
+            Command::ArchiveFile { relative_path: "secret.txt".to_string(), target: nas_target },
+        )
+        .await,
+        FailKind::Refused,
+        app::MSG_ARCHIVE_REFUSED,
+    );
+    std::env::remove_var("LADON_ARCHIVE_KEY_HEX");
+}
