@@ -1,6 +1,6 @@
 # LADON Explorer Change Log
 
-## 未发布
+## 0.5.1 — 2026-12-27
 
 ### Google 云盘
 
