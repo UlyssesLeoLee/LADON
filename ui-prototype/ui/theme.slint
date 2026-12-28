@@ -3,7 +3,7 @@
 
 export global Palette {
     out property <color> text: #27342c;
-    out property <color> muted: #778279;
+    out property <color> muted: #5f6b62;
     out property <color> bg: #f1f3ef;
     out property <color> surface: #ffffff;
     out property <color> line: #e5e9e3;
@@ -14,23 +14,24 @@ export global Palette {
     out property <color> nav-text: #5f6d61;
     out property <color> nav-active: #e8eee5;
     out property <color> nav-active-text: #375b3e;
-    out property <color> primary: #71896c;
-    out property <color> primary-dark: #698469;
+    out property <color> primary: #587355;
+    out property <color> primary-dark: #496146;
     out property <color> tab-bar: #fcfdfc;
     out property <color> tab-active: #eff3ed;
     out property <color> tab-active-text: #34513b;
     out property <color> tab-active-line: #69876a;
-    out property <color> tab-text: #7b817e;
+    out property <color> tab-text: #626a65;
     out property <color> pill-text: #5b695d;
     out property <color> dock: #fafbf9;
     out property <color> dock-line: #dae2d7;
     out property <color> chip: #f1f4ee;
     out property <color> chip-line: #dfe7db;
     out property <color> msg: #eef2ec;
-    out property <color> status: #838e86;
+    out property <color> status: #616d65;
     out property <color> critical: #ab643b;
-    out property <color> header-text: #8b948d;
-    out property <color> state-text: #678468;
+    out property <color> header-text: #69746c;
+    out property <color> disabled-text: #a5ada7;
+    out property <color> state-text: #4f6d51;
     out property <color> sensitive: #44634b;
     out property <color> sensitive-bg: #f0f6ee;
     out property <color> focus-ring: #7eab80;
@@ -49,6 +50,8 @@ export global Palette {
 }
 
 export global Metrics {
+    // Ships with Windows 10 and 11.
+    out property <string> icon-font: "Segoe MDL2 Assets";
     out property <length> titlebar-height: 50px;
     out property <length> tabs-height: 44px;
     out property <length> location-height: 50px;

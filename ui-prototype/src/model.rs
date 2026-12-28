@@ -931,6 +931,14 @@ impl FolderHistory {
         Some(target)
     }
 
+    pub fn can_back(&self) -> bool {
+        !self.back.is_empty()
+    }
+
+    pub fn can_forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+
     /// Drops a step whose listing was not requested or failed.
     pub fn cancel(&mut self) {
         self.pending = None;
@@ -961,9 +969,36 @@ impl FolderHistory {
     }
 }
 
+/// Full Windows path of `relative_dir` (separated by `/`) in the workspace at `root`.
+pub fn location_path(root: &str, relative_dir: &str) -> String {
+    if relative_dir.is_empty() {
+        return root.to_string();
+    }
+    let separator = if root.is_empty() || root.ends_with(['\\', '/']) { "" } else { "\\" };
+    format!("{root}{separator}{}", relative_dir.replace('/', "\\"))
+}
+
 #[cfg(test)]
 mod history_tests {
     use super::*;
+
+    #[test]
+    fn location_path_joins_the_root_and_the_folder() {
+        assert_eq!(location_path("D:\\", ""), "D:\\");
+        assert_eq!(location_path("D:\\", "a/b"), "D:\\a\\b");
+        assert_eq!(location_path("C:\\work", "a"), "C:\\work\\a");
+    }
+
+    #[test]
+    fn steps_are_available_only_where_a_folder_was_visited() {
+        let mut history = FolderHistory::default();
+        assert!(!history.can_back() && !history.can_forward());
+        history.arrived("", "a");
+        assert!(history.can_back() && !history.can_forward());
+        history.begin_back("a");
+        history.arrived("a", "");
+        assert!(!history.can_back() && history.can_forward());
+    }
 
     #[test]
     fn back_and_forward_walk_the_visited_folders() {

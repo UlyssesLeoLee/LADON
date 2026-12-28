@@ -125,7 +125,10 @@ fn main() -> Result<(), slint::PlatformError> {
     let worker = app::Worker::spawn(move |reply| {
         // Runs on the worker thread and only forwards the reply. A reply that arrives
         // after the window has closed is dropped.
-        let _ = weak.upgrade_in_event_loop(move |ui| apply_reply(&ui, reply));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            apply_reply(&ui, reply);
+            sync_location(&ui);
+        });
     });
     UI.with(|state| state.borrow_mut().worker = Some(worker));
 
@@ -1430,6 +1433,20 @@ fn step_history(ui: &AppWindow, forward: bool) {
     if !send_command(ui, app::Command::ListFolder { relative_dir: target }) {
         UI.with(|state| state.borrow_mut().history.cancel());
     }
+}
+
+/// Sets what the location bar shows: the full path of the listed folder, and whether back and forward can step.
+fn sync_location(ui: &AppWindow) {
+    let path = model::location_path(&ui.get_workspace_root(), &ui.get_current_dir());
+    if ui.get_current_path() != path.as_str() {
+        ui.set_current_path(path.into());
+    }
+    let (back, forward) = UI.with(|state| {
+        let state = state.borrow();
+        (state.history.can_back(), state.history.can_forward())
+    });
+    ui.set_can_back(back);
+    ui.set_can_forward(forward);
 }
 
 fn go_up(ui: &AppWindow) {

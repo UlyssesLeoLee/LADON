@@ -1,6 +1,6 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { Palette } from "theme.slint";
-import { Btn, Pill, NavList, MenuRow, ChatLine } from "widgets.slint";
+import { Palette, Metrics } from "theme.slint";
+import { Btn, IconBtn, Field, Pill, NavList, MenuRow, ChatLine } from "widgets.slint";
 
 export struct FileItem {
     name: string,
@@ -258,7 +258,8 @@ component CaptionButton inherits Rectangle {
         width: root.width;
         height: root.height;
         text: root.glyph;
-        font-size: 13px;
+        font-family: Metrics.icon-font;
+        font-size: 10px;
         color: (root.danger && touch.has-hover) ? #ffffff : Palette.text;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -291,6 +292,11 @@ export component AppWindow inherits Window {
     in-out property <bool> status-error: false;
     in-out property <int> page: 0;
     in-out property <string> current-dir: "";
+    // Full path of the folder in the listing, for the location bar.
+    in-out property <string> current-path: "";
+    // Whether the folder history has a step in each direction.
+    in-out property <bool> can-back: false;
+    in-out property <bool> can-forward: false;
     in-out property <[FileItem]> folder-items: [];
     in-out property <bool> truncated: false;
     in-out property <int> selected: -1;
@@ -448,7 +454,13 @@ export component AppWindow inherits Window {
         if (root.section == 1 && root.workspace-open) { root.load-doc-tasks(); }
         if (root.section == 2 && root.workspace-open) { root.load-file-space(); }
     }
-    property <int> nav-index: 2;
+    // Sidebar entry of the page on screen; -1 on the settings page, which opens from the title bar.
+    property <int> nav-active: root.page == 1 ? 4 : (root.page == 2 ? 0 : (root.section == 0 ? 1 : (root.section == 1 ? 2 : (root.section == 2 ? 3 : (root.section == 4 ? 5 : -1)))));
+    property <bool> browsing: root.page == 0 && root.section == 0;
+    property <bool> settings-shown: root.page == 0 && root.section == 3;
+    // The page to go back to when the settings page closes.
+    property <int> settings-from-page: 2;
+    property <int> settings-from-section: 0;
     property <bool> sidebar-collapsed: false;
     property <bool> chat-open: false;
     property <bool> tenant-open: false;
@@ -460,7 +472,9 @@ export component AppWindow inherits Window {
     property <length> ctx-menu-height: 408px;
     property <length> classic-menu-height: 252px;
     property <bool> classic-open: false;
-    property <int> menu-row: -1;
+    // Where the row menu opens: at the pointer, or below the selected row for the keyboard.
+    property <length> menu-x;
+    property <length> menu-y;
     property <bool> suggest-open: false;
     // Details pane: folded at startup, opened by a selection or the toolbar toggle.
     property <bool> details-open-manual: false;
@@ -495,37 +509,41 @@ export component AppWindow inherits Window {
     public function show-files() {
         root.page = 0;
         root.section = 0;
-        root.nav-index = 2;
+    }
+
+    // Opens the settings page; a second press goes back to the page it was opened from.
+    function toggle-settings() {
+        root.close-overlays();
+        if (root.settings-shown) {
+            root.section = root.settings-from-section;
+            root.page = root.settings-from-page;
+        } else {
+            root.settings-from-page = root.page;
+            root.settings-from-section = root.section;
+            root.page = 0;
+            root.section = 3;
+        }
     }
 
     function nav-pick(i: int) {
-        root.nav-index = i;
         if (i == 0) {
             root.page = 2;
             root.show-this-pc();
-        } else if (i == 1 || i == 2) {
-            root.page = 0;
-            root.section = 0;
-        } else if (i == 3) {
-            root.page = 0;
-            root.section = 0;
-            search-input.focus();
-        } else if (i == 4) {
+        } else if (i == 1) {
+            root.show-files();
+        } else if (i == 2) {
             root.page = 0;
             root.section = 1;
-        } else if (i == 5) {
+        } else if (i == 3) {
             root.page = 0;
             root.section = 2;
-        } else if (i == 6) {
-            root.page = 0;
-            root.section = 3;
-        } else if (i == 7) {
+        } else if (i == 4) {
             if (root.history-available) {
                 root.page = 1;
             } else {
                 root.notice("请先在文件列表中选择一个已记录的文件，再打开版本历史。");
             }
-        } else if (i == 8) {
+        } else if (i == 5) {
             root.page = 0;
             root.section = 4;
             root.load-rules();
@@ -533,11 +551,17 @@ export component AppWindow inherits Window {
         root.close-overlays();
     }
 
-    // Leaving This PC for the browse page must not keep the This PC entry highlighted.
-    changed page => {
-        if (root.page == 0 && root.nav-index == 0) {
-            root.nav-index = 2;
-        }
+    function open-row-menu(px: length, py: length) {
+        root.classic-open = false;
+        root.menu-x = px;
+        root.menu-y = py;
+        root.menu-open = true;
+    }
+
+    // The file list holds the keyboard while it is shown. When its page closes, the list is gone, and without a
+    // new focus no shortcut of the window would work.
+    changed browsing => {
+        if (!root.browsing) { keys.focus(); }
     }
 
     changed selected => {
@@ -612,6 +636,14 @@ export component AppWindow inherits Window {
                     root.close-overlays();
                     return accept;
                 }
+                if (root.settings-shown) {
+                    root.toggle-settings();
+                    return accept;
+                }
+            }
+            if (event.text == Key.F10 && !event.modifiers.shift && root.name-mode == 0 && root.confirm-mode == 0) {
+                root.toggle-settings();
+                return accept;
             }
             if (event.modifiers.control && (event.text == "b" || event.text == "B")) {
                 root.sidebar-collapsed = !root.sidebar-collapsed;
@@ -632,7 +664,7 @@ export component AppWindow inherits Window {
                     root.history-forward();
                     return accept;
                 }
-                if (event.modifiers.alt && event.text == Key.UpArrow && root.workspace-open && root.current-dir != "") {
+                if (event.modifiers.alt && event.text == Key.UpArrow && root.browsing && root.workspace-open && root.current-dir != "") {
                     root.go-up();
                     return accept;
                 }
@@ -659,11 +691,15 @@ export component AppWindow inherits Window {
                     padding-top: 7px;
                     padding-bottom: 7px;
                     spacing: 6px;
-                    Image {
-                        source: @image-url("../../logo/logo/png/LADON_logo_256x256.png");
+                    Rectangle {
                         width: 20px;
-                        height: 20px;
-                        image-fit: contain;
+                        Image {
+                            source: @image-url("../../logo/logo/png/LADON_logo_256x256.png");
+                            y: (parent.height - self.height) / 2;
+                            width: 20px;
+                            height: 20px;
+                            image-fit: contain;
+                        }
                     }
                     Text {
                         text: "LADON";
@@ -712,12 +748,12 @@ export component AppWindow inherits Window {
                         TouchArea {
                             width: 100%;
                             height: 100%;
-                            clicked => { root.page = 0; root.section = 1; root.nav-index = 4; }
+                            clicked => { root.page = 0; root.section = 1; }
                         }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Rectangle {
-                        width: 176px;
+                        width: 88px;
                         height: 30px;
                         border-radius: 15px;
                         border-width: 1px;
@@ -725,7 +761,7 @@ export component AppWindow inherits Window {
                         background: root.tenant-open ? Palette.hover : Palette.chip;
                         Text {
                             x: 0px;
-                            width: 176px;
+                            width: 88px;
                             height: 30px;
                             text: "个人";
                             font-size: 12px;
@@ -760,17 +796,27 @@ export component AppWindow inherits Window {
                             clicked => { root.open-about(); }
                         }
                     }
-                    Rectangle { width: 8px; }
+                    settings-button := IconBtn {
+                        glyph: "\u{E713}";
+                        label: "设置";
+                        tip: "设置 (F10)";
+                        active: root.settings-shown;
+                        clicked => { root.toggle-settings(); }
+                    }
+                    Rectangle {
+                        width: 9px;
+                        Rectangle { x: 4px; y: 7px; width: 1px; height: 16px; background: Palette.line; }
+                    }
                     CaptionButton {
-                        glyph: "—";
+                        glyph: "\u{E921}";
                         clicked => { root.minimized = true; }
                     }
                     CaptionButton {
-                        glyph: "□";
+                        glyph: root.maximized ? "\u{E923}" : "\u{E922}";
                         clicked => { root.maximized = !root.maximized; }
                     }
                     CaptionButton {
-                        glyph: "×";
+                        glyph: "\u{E8BB}";
                         danger: true;
                         clicked => { root.close(); }
                     }
@@ -784,11 +830,39 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     padding: 9px;
                     spacing: 8px;
-                    Btn {
-                        small: true;
-                        label: "↑";
-                        disabled: !(root.workspace-open && root.current-dir != "" && !root.busy && !root.worker-stopped);
+                    IconBtn {
+                        glyph: "\u{E700}";
+                        label: "收起或展开侧栏";
+                        tip: "侧栏 (Ctrl+B)";
+                        clicked => { root.sidebar-collapsed = !root.sidebar-collapsed; }
+                    }
+                    IconBtn {
+                        glyph: "\u{E72B}";
+                        label: "后退";
+                        tip: "后退 (Alt+←)";
+                        disabled: !(root.browsing && root.can-back && !root.busy && !root.worker-stopped);
+                        clicked => { root.history-back(); }
+                    }
+                    IconBtn {
+                        glyph: "\u{E72A}";
+                        label: "前进";
+                        tip: "前进 (Alt+→)";
+                        disabled: !(root.browsing && root.can-forward && !root.busy && !root.worker-stopped);
+                        clicked => { root.history-forward(); }
+                    }
+                    IconBtn {
+                        glyph: "\u{E74A}";
+                        label: "上一级";
+                        tip: "上一级 (Alt+↑)";
+                        disabled: !(root.browsing && root.workspace-open && root.current-dir != "" && !root.busy && !root.worker-stopped);
                         clicked => { root.go-up(); }
+                    }
+                    IconBtn {
+                        glyph: "\u{E72C}";
+                        label: "刷新";
+                        tip: "刷新 (F5)";
+                        disabled: !(root.browsing && root.workspace-open && !root.worker-stopped);
+                        clicked => { root.refresh-folder(); }
                     }
                     Rectangle {
                         horizontal-stretch: 3;
@@ -801,23 +875,42 @@ export component AppWindow inherits Window {
                             padding-right: 10px;
                             path-field := TextInput {
                                 horizontal-stretch: 1;
-                                text: root.workspace-root;
+                                text: root.current-path;
                                 read-only: true;
                                 font-size: 13px;
                                 color: Palette.text;
                                 vertical-alignment: center;
                             }
                         }
+                        Text {
+                            visible: root.current-path == "";
+                            x: 10px;
+                            height: 100%;
+                            text: "尚未打开工作区";
+                            font-size: 13px;
+                            color: Palette.header-text;
+                            vertical-alignment: center;
+                        }
                     }
                     Rectangle {
                         horizontal-stretch: 2;
                         border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Palette.line;
+                        border-width: search-input.has-focus ? 2px : 1px;
+                        border-color: search-input.has-focus ? Palette.focus-ring : Palette.line;
                         background: Palette.surface;
+                        Text {
+                            x: 10px;
+                            width: 16px;
+                            height: 100%;
+                            text: "\u{E721}";
+                            font-family: Metrics.icon-font;
+                            font-size: 12px;
+                            color: Palette.muted;
+                            vertical-alignment: center;
+                        }
                         HorizontalLayout {
-                            padding-left: 12px;
-                            padding-right: 12px;
+                            padding-left: 32px;
+                            padding-right: 32px;
                             search-input := TextInput {
                                 horizontal-stretch: 1;
                                 text <=> root.search-text;
@@ -829,12 +922,25 @@ export component AppWindow inherits Window {
                         }
                         Text {
                             visible: search-input.text == "";
-                            x: 12px;
+                            x: 32px;
                             height: 100%;
-                            text: "在当前文件夹中搜索名称";
+                            text: "在当前文件夹中搜索名称 (Ctrl+F)";
                             font-size: 12px;
                             color: Palette.header-text;
                             vertical-alignment: center;
+                        }
+                        if root.search-text != "" : IconBtn {
+                            x: parent.width - self.width - 2px;
+                            y: (parent.height - self.height) / 2;
+                            width: 26px;
+                            height: 26px;
+                            glyph: "\u{E711}";
+                            label: "清除搜索";
+                            clicked => {
+                                root.search-text = "";
+                                root.search-changed("");
+                                search-input.focus();
+                            }
                         }
                     }
                 }
@@ -852,14 +958,18 @@ export component AppWindow inherits Window {
                     VerticalLayout {
                         side-list := NavList {
                             width: 100%;
-                            height: 404px;
-                            labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "设置", "版本历史", "LADON Ignore"];
-                            glyphs: ["此", "快", "文", "搜", "任", "F", "设", "历", "I"];
-                            active: root.page == 1 ? 7 : (root.page == 2 ? 0 : root.nav-index);
+                            height: 280px;
+                            labels: ["此电脑", "文件浏览", "文档任务", "FileSpace", "版本历史", "LADON Ignore"];
+                            glyphs: ["\u{E7F4}", "\u{E8B7}", "\u{E9D5}", "\u{E81E}", "\u{E81C}", "\u{EA18}"];
+                            active: root.nav-active;
                             expanded: !root.sidebar-collapsed;
                             history-ok: root.history-available;
                             picked(i) => { root.nav-pick(i); }
                         }
+
+                        // Without the tree, this keeps the column stretchable. A column of fixed height would cap the
+                        // height of the whole window.
+                        if root.sidebar-collapsed : Rectangle { vertical-stretch: 1; }
 
                         // Folder tree: the drives, and the folders below each one, as in the navigation pane of Explorer.
                         if !root.sidebar-collapsed : VerticalLayout {
@@ -882,7 +992,8 @@ export component AppWindow inherits Window {
                                     height: 100%;
                                     for node[index] in root.tree-items : Rectangle {
                                         height: 28px;
-                                        background: root.tree-selected == index ? Palette.nav-active : transparent;
+                                        border-radius: 6px;
+                                        background: root.tree-selected == index ? Palette.nav-active : (tree-ta.has-hover || arrow-ta.has-hover ? Palette.hover : transparent);
 
                                         tree-ta := TouchArea {
                                             width: 100%;
@@ -900,8 +1011,9 @@ export component AppWindow inherits Window {
                                             spacing: 4px;
                                             Text {
                                                 width: 14px;
-                                                text: !node.expandable ? "" : (node.expanded ? "−" : "+");
-                                                font-size: 13px;
+                                                text: !node.expandable ? "" : (node.expanded ? "\u{E70D}" : "\u{E76C}");
+                                                font-family: Metrics.icon-font;
+                                                font-size: 9px;
                                                 color: Palette.muted;
                                                 horizontal-alignment: center;
                                                 vertical-alignment: center;
@@ -1151,11 +1263,6 @@ export component AppWindow inherits Window {
                                 Btn { small: true; label: "打开位置"; disabled: !root.item-ready; clicked => { root.reveal-selected(); } }
                                 Btn {
                                     small: true;
-                                    label: "文档任务";
-                                    clicked => { root.section = 1; root.nav-index = 4; }
-                                }
-                                Btn {
-                                    small: true;
                                     label: "标签建议";
                                     disabled: root.busy || !root.workspace-open;
                                     clicked => {
@@ -1189,7 +1296,7 @@ export component AppWindow inherits Window {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                                 Text {
-                                    text: root.workspace-open ? "已同步" : "未打开工作区";
+                                    text: root.workspace-open ? root.folder-items.length + " 项" : "未打开工作区";
                                     font-size: 12px;
                                     color: Palette.state-text;
                                     vertical-alignment: center;
@@ -1308,8 +1415,7 @@ export component AppWindow inherits Window {
                                     }
                                     if ((event.text == Key.F10 && event.modifiers.shift) || event.text == Key.Menu) {
                                         if (root.selected >= 0) {
-                                            root.menu-row = root.selected;
-                                            root.menu-open = true;
+                                            root.open-row-menu(folder-list.absolute-position.x + 40px, folder-list.absolute-position.y + folder-list.content-y + (root.selected + 1) * 40px);
                                             return accept;
                                         }
                                     }
@@ -1322,7 +1428,7 @@ export component AppWindow inherits Window {
                                 height: 100%;
                                 for item[index] in root.folder-items : Rectangle {
                                     height: 40px;
-                                    background: root.selected == index ? Palette.nav-active : transparent;
+                                    background: root.selected == index ? Palette.nav-active : (row-ta.has-hover ? Palette.hover : transparent);
 
                                     row-ta := TouchArea {
                                         width: 100%;
@@ -1341,8 +1447,7 @@ export component AppWindow inherits Window {
                                                 list-scope.focus();
                                                 root.select-row(index);
                                                 if (event.button == PointerEventButton.right) {
-                                                    root.menu-row = index;
-                                                    root.menu-open = true;
+                                                    root.open-row-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                                 }
                                             }
                                         }
@@ -1354,9 +1459,9 @@ export component AppWindow inherits Window {
                                         spacing: 8px;
                                         Rectangle {
                                             width: 18px;
-                                            height: 18px;
                                             Image {
                                                 visible: item.has-icon;
+                                                y: (parent.height - self.height) / 2;
                                                 width: 18px;
                                                 height: 18px;
                                                 source: item.icon;
@@ -1365,7 +1470,7 @@ export component AppWindow inherits Window {
                                             Text {
                                                 visible: !item.has-icon;
                                                 width: 18px;
-                                                height: 18px;
+                                                height: 100%;
                                                 text: item.is-folder ? "▸" : "·";
                                                 font-size: 13px;
                                                 color: item.is-folder ? Palette.accent : Palette.muted;
@@ -1468,29 +1573,25 @@ export component AppWindow inherits Window {
                                 color: Palette.text;
                                 wrap: word-wrap;
                             }
-                            Text {
-                                visible: root.selected >= 0;
+                            if root.selected >= 0 : Text {
                                 text: "状态：" + root.selected-status;
                                 font-size: 12px;
                                 color: Palette.state-text;
                                 wrap: word-wrap;
                             }
-                            Text {
-                                visible: root.selected >= 0;
+                            if root.selected >= 0 : Text {
                                 text: "大小：" + root.selected-size + "    修改：" + root.selected-modified;
                                 font-size: 12px;
                                 color: Palette.muted;
                                 wrap: word-wrap;
                             }
-                            Text {
-                                visible: root.details-version != "";
+                            if root.details-version != "" : Text {
                                 text: root.details-version;
                                 font-size: 12px;
                                 color: Palette.text;
                                 wrap: word-wrap;
                             }
-                            Rectangle {
-                                visible: root.selected >= 0 && root.selected-sensitive;
+                            if root.selected >= 0 && root.selected-sensitive : Rectangle {
                                 background: Palette.sensitive-bg;
                                 border-radius: 8px;
                                 VerticalLayout {
@@ -1503,30 +1604,26 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
-                            Btn {
+                            if root.selected >= 0 && root.selected-is-folder : Btn {
                                 label: "进入文件夹";
                                 primary: true;
-                                visible: root.selected >= 0 && root.selected-is-folder;
                                 disabled: root.busy || root.worker-stopped;
                                 clicked => { root.enter-folder(root.selected-path); }
                             }
-                            Btn {
+                            if root.selected >= 0 && root.selected-can-record && !root.selected-tracked : Btn {
                                 label: "记录此文件";
                                 primary: true;
-                                visible: root.selected >= 0 && root.selected-can-record && !root.selected-tracked;
                                 disabled: !root.selected-can-record || root.busy || root.worker-stopped;
                                 clicked => { root.capture-selected(); }
                             }
-                            Btn {
+                            if root.selected >= 0 && root.selected-can-record && root.selected-tracked : Btn {
                                 label: "记录新版本";
                                 primary: true;
-                                visible: root.selected >= 0 && root.selected-can-record && root.selected-tracked;
                                 disabled: !root.selected-can-record || root.busy || root.worker-stopped;
                                 clicked => { root.capture-selected(); }
                             }
-                            Btn {
+                            if root.selected >= 0 && root.selected-can-record && root.selected-tracked : Btn {
                                 label: "查看完整历史";
-                                visible: root.selected >= 0 && root.selected-can-record && root.selected-tracked;
                                 disabled: root.busy || root.worker-stopped;
                                 clicked => { root.open-history(); }
                             }
@@ -1665,55 +1762,15 @@ export component AppWindow inherits Window {
                         alignment: start;
                         padding: 16px;
                         spacing: 12px;
-                        Text { text: "设置"; font-size: 18px; font-weight: 600; color: Palette.text; }
+                        HorizontalLayout {
+                            Text { text: "设置"; font-size: 18px; font-weight: 600; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; }
+                            Btn { small: true; label: "完成"; clicked => { root.toggle-settings(); } }
+                        }
                         Text {
                             text: "这里显示真实的配置。归档在“版本历史”中按版本执行，结果显示在底部状态栏。";
                             font-size: 12px;
                             color: Palette.muted;
                             wrap: word-wrap;
-                        }
-
-                        Rectangle {
-                            background: Palette.surface;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Palette.line;
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 6px;
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    Text { text: "Agent API"; font-size: 14px; font-weight: 600; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; }
-                                    Btn {
-                                        small: true;
-                                        label: root.agent-api-open ? "收起" : "展开";
-                                        clicked => { root.agent-api-open = !root.agent-api-open; }
-                                    }
-                                }
-                                if root.agent-api-open : VerticalLayout {
-                                    spacing: 6px;
-                                    Text {
-                                        text: "Agent API 是给本机 AI 代理使用的文件夹服务，通过命令行或将来的 MCP 调用，不开放网络端口。下面的列表只读，无法在此修改。";
-                                        font-size: 12px;
-                                        color: Palette.muted;
-                                        wrap: word-wrap;
-                                    }
-                                    Text {
-                                        text: "状态说明：“已实现”和“命令行可用”可以通过命令行调用；“库内可用”表示有接口但尚未暴露给命令行或 MCP；“未暴露”表示没有入口；“规划中”表示仅有设计。标为“需要确认”的能力，执行前须经你同意。";
-                                        font-size: 12px;
-                                        color: Palette.muted;
-                                        wrap: word-wrap;
-                                    }
-                                    for api in root.api-list : HorizontalLayout {
-                                        spacing: 10px;
-                                        height: 24px;
-                                        Text { text: api.name; font-size: 13px; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                        Text { text: api.status; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
-                                        Text { text: api.approval; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
-                                    }
-                                    Text { text: "暂无能力。"; visible: root.api-list.length == 0; font-size: 12px; color: Palette.muted; }
-                                }
-                            }
                         }
 
                         Rectangle {
@@ -1754,46 +1811,6 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Software update: checks the GitHub releases of LADON and installs a newer build.
-                        Rectangle {
-                            background: Palette.surface;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            border-color: Palette.line;
-                            VerticalLayout {
-                                padding: 14px;
-                                spacing: 8px;
-                                Text { text: "软件更新"; font-size: 14px; font-weight: 600; color: Palette.text; }
-                                Text {
-                                    text: "当前版本 " + root.app-version + "。更新来自 GitHub 发布页：下载后核对 SHA256，再静默安装。安装时 LADON 会关闭，完成后自动重新启动。";
-                                    font-size: 12px;
-                                    color: Palette.muted;
-                                    wrap: word-wrap;
-                                }
-                                if root.update-status != "" : Text {
-                                    text: root.update-status;
-                                    font-size: 12px;
-                                    color: Palette.text;
-                                    wrap: word-wrap;
-                                }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    spacing: 8px;
-                                    Btn {
-                                        label: "检查更新";
-                                        disabled: root.busy || root.worker-stopped;
-                                        clicked => { root.check-update(); }
-                                    }
-                                    if root.update-latest != "" : Btn {
-                                        label: "下载并安装 " + root.update-latest;
-                                        primary: true;
-                                        disabled: root.busy || root.worker-stopped;
-                                        clicked => { root.confirm-mode = 4; }
-                                    }
-                                }
-                            }
-                        }
-
                         Rectangle {
                             background: Palette.surface;
                             border-radius: 10px;
@@ -1826,30 +1843,8 @@ export component AppWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     height: 34px;
-                                    Rectangle {
-                                        width: 120px;
-                                        border-radius: 8px;
-                                        border-width: 1px;
-                                        border-color: Palette.line;
-                                        background: Palette.surface;
-                                        HorizontalLayout {
-                                            padding-left: 10px;
-                                            padding-right: 10px;
-                                            nas-name := TextInput { font-size: 13px; color: Palette.text; vertical-alignment: center; }
-                                        }
-                                    }
-                                    Rectangle {
-                                        horizontal-stretch: 1;
-                                        border-radius: 8px;
-                                        border-width: 1px;
-                                        border-color: Palette.line;
-                                        background: Palette.surface;
-                                        HorizontalLayout {
-                                            padding-left: 10px;
-                                            padding-right: 10px;
-                                            nas-path := TextInput { font-size: 13px; color: Palette.text; vertical-alignment: center; }
-                                        }
-                                    }
+                                    nas-name := Field { width: 120px; placeholder: "名称"; }
+                                    nas-path := Field { horizontal-stretch: 1; placeholder: "文件夹的绝对路径，例如 \\\\NAS\\backup"; }
                                     Btn {
                                         label: "添加";
                                         width: 88px;
@@ -1921,6 +1916,89 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+
+                        // Software update: checks the GitHub releases of LADON and installs a newer build.
+                        Rectangle {
+                            background: Palette.surface;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+                                Text { text: "软件更新"; font-size: 14px; font-weight: 600; color: Palette.text; }
+                                Text {
+                                    text: "当前版本 " + root.app-version + "。更新来自 GitHub 发布页：下载后核对 SHA256，再静默安装。安装时 LADON 会关闭，完成后自动重新启动。";
+                                    font-size: 12px;
+                                    color: Palette.muted;
+                                    wrap: word-wrap;
+                                }
+                                if root.update-status != "" : Text {
+                                    text: root.update-status;
+                                    font-size: 12px;
+                                    color: Palette.text;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 8px;
+                                    Btn {
+                                        label: "检查更新";
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.check-update(); }
+                                    }
+                                    if root.update-latest != "" : Btn {
+                                        label: "下载并安装 " + root.update-latest;
+                                        primary: true;
+                                        disabled: root.busy || root.worker-stopped;
+                                        clicked => { root.confirm-mode = 4; }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            background: Palette.surface;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Palette.line;
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Agent API"; font-size: 14px; font-weight: 600; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; }
+                                    Btn {
+                                        small: true;
+                                        label: root.agent-api-open ? "收起" : "展开";
+                                        clicked => { root.agent-api-open = !root.agent-api-open; }
+                                    }
+                                }
+                                if root.agent-api-open : VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Agent API 是给本机 AI 代理使用的文件夹服务，通过命令行或将来的 MCP 调用，不开放网络端口。下面的列表只读，无法在此修改。";
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: "状态说明：“已实现”和“命令行可用”可以通过命令行调用；“库内可用”表示有接口但尚未暴露给命令行或 MCP；“未暴露”表示没有入口；“规划中”表示仅有设计。标为“需要确认”的能力，执行前须经你同意。";
+                                        font-size: 12px;
+                                        color: Palette.muted;
+                                        wrap: word-wrap;
+                                    }
+                                    for api in root.api-list : HorizontalLayout {
+                                        spacing: 10px;
+                                        height: 24px;
+                                        Text { text: api.name; font-size: 13px; color: Palette.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                        Text { text: api.status; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                        Text { text: api.approval; font-size: 12px; color: Palette.muted; vertical-alignment: center; }
+                                    }
+                                    Text { text: "暂无能力。"; visible: root.api-list.length == 0; font-size: 12px; color: Palette.muted; }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1980,23 +2058,7 @@ export component AppWindow inherits Window {
                             spacing: 10px;
                             Text { text: "规则测试"; font-size: 14px; font-weight: 600; color: Palette.text; }
                             Text { text: "输入工作区内的相对路径，例如 secrets/key.pem，然后点击“检查”。"; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
-                            Rectangle {
-                                height: 30px;
-                                border-radius: 8px;
-                                border-width: 1px;
-                                border-color: Palette.line;
-                                background: Palette.bg;
-                                HorizontalLayout {
-                                    padding-left: 10px;
-                                    padding-right: 10px;
-                                    rule-input := TextInput {
-                                        font-size: 12px;
-                                        color: Palette.text;
-                                        vertical-alignment: center;
-                                        accepted => { root.check-rule(self.text); }
-                                    }
-                                }
-                            }
+                            rule-input := Field { height: 30px; placeholder: "例如 secrets/key.pem"; accepted => { root.check-rule(self.text); } }
                             Btn {
                                 label: "检查";
                                 primary: true;
@@ -2075,8 +2137,7 @@ export component AppWindow inherits Window {
                                     color: Palette.state-text;
                                     wrap: word-wrap;
                                 }
-                                Text {
-                                    visible: root.history-note != "";
+                                if root.history-note != "" : Text {
                                     text: root.history-note;
                                     font-size: 12px;
                                     color: Palette.muted;
@@ -2085,6 +2146,8 @@ export component AppWindow inherits Window {
                                 ScrollView {
                                     vertical-stretch: 1;
                                     VerticalLayout {
+                                        // A short list keeps its cards at their own height.
+                                        alignment: start;
                                         spacing: 8px;
                                         for version[index] in root.versions : Rectangle {
                                             background: Palette.surface;
@@ -2106,12 +2169,23 @@ export component AppWindow inherits Window {
                                                 Text { text: version.hash-short; font-size: 11px; color: Palette.muted; font-family: "Consolas"; }
                                                 Text { text: version.availability-text; font-size: 12px; color: Palette.muted; wrap: word-wrap; }
                                                 HorizontalLayout {
+                                                    spacing: 6px;
                                                     Btn {
                                                         small: true;
                                                         label: "与上一版比较";
                                                         disabled: !version.can-compare || root.busy || root.worker-stopped;
                                                         clicked => { root.compare-with-previous(index); }
                                                     }
+                                                    Btn {
+                                                        small: true;
+                                                        label: "恢复此版本";
+                                                        disabled: root.busy || root.worker-stopped;
+                                                        clicked => { root.request-restore(index); }
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 6px;
                                                     Btn {
                                                         small: true;
                                                         label: "归档到 NAS";
@@ -2123,12 +2197,6 @@ export component AppWindow inherits Window {
                                                         label: "归档到 Google Drive";
                                                         disabled: !root.google-token-set || root.busy || root.worker-stopped;
                                                         clicked => { root.archive-version(index, "google"); }
-                                                    }
-                                                    Btn {
-                                                        small: true;
-                                                        label: "恢复此版本";
-                                                        disabled: root.busy || root.worker-stopped;
-                                                        clicked => { root.request-restore(index); }
                                                     }
                                                     Rectangle { horizontal-stretch: 1; }
                                                 }
@@ -2268,8 +2336,7 @@ export component AppWindow inherits Window {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
-                            Text {
-                                visible: root.busy;
+                            if root.busy : Text {
                                 text: "处理中…";
                                 font-size: 12px;
                                 color: Palette.state-text;
@@ -2277,24 +2344,21 @@ export component AppWindow inherits Window {
                             }
                             // Mirrors app::LIST_LIMIT, the number of rows a folder listing keeps. Shown only
                             // on the page that lists the folder.
-                            Text {
-                                visible: root.truncated && root.page == 0 && root.section == 0;
+                            if root.truncated && root.page == 0 && root.section == 0 : Text {
                                 text: "仅显示前 5000 项，文件夹中还有更多项目。";
                                 font-size: 12px;
                                 color: Palette.state-text;
                                 vertical-alignment: center;
                             }
-                            Text {
-                                visible: root.worker-stopped;
+                            if root.worker-stopped : Text {
                                 text: "后台服务已停止，请关闭并重新打开应用。";
                                 font-size: 12px;
                                 color: Palette.danger;
                                 vertical-alignment: center;
                             }
-                            Btn {
+                            if root.workspace-open : Btn {
                                 small: true;
                                 label: "建议";
-                                visible: root.workspace-open;
                                 clicked => { root.suggest-open = !root.suggest-open; }
                             }
                             Btn {
@@ -2302,12 +2366,10 @@ export component AppWindow inherits Window {
                                 label: "AI 助手";
                                 clicked => { root.chat-open = !root.chat-open; }
                             }
-                            Rectangle { horizontal-stretch: 1; }
-                            Btn {
+                            if root.workspace-open : Btn {
                                 small: true;
                                 label: "在 Hermes 中打开";
                                 primary: true;
-                                visible: root.workspace-open;
                                 clicked => { root.open-in-hermes(); }
                             }
                         }
@@ -2339,9 +2401,9 @@ export component AppWindow inherits Window {
             hover-list := NavList {
                 width: 100%;
                 height: 100%;
-                labels: ["此电脑", "快速访问", "文件浏览", "搜索", "文档任务", "FileSpace", "设置", "版本历史", "LADON Ignore"];
-                glyphs: ["此", "快", "文", "搜", "任", "F", "设", "历", "I"];
-                active: root.page == 1 ? 7 : (root.page == 2 ? 0 : root.nav-index);
+                labels: ["此电脑", "文件浏览", "文档任务", "FileSpace", "版本历史", "LADON Ignore"];
+                glyphs: ["\u{E7F4}", "\u{E8B7}", "\u{E9D5}", "\u{E81E}", "\u{E81C}", "\u{EA18}"];
+                active: root.nav-active;
                 expanded: true;
                 history-ok: root.history-available;
                 picked(i) => { root.nav-pick(i); }
@@ -2351,8 +2413,8 @@ export component AppWindow inherits Window {
         // Row context menu (right-click on a file).
         ctx-menu := Rectangle {
             visible: root.menu-open && root.page == 0 && root.section == 0;
-            x: root.width - 548px;
-            y: max(8px, min(190px + (root.menu-row + 1) * 40px, root.height - root.ctx-menu-height - 8px));
+            x: max(8px, min(root.menu-x, root.width - self.width - 8px));
+            y: max(8px, min(root.menu-y, root.height - root.ctx-menu-height - 8px));
             width: 236px;
             height: root.ctx-menu-height;
             background: Palette.surface;
@@ -2407,7 +2469,7 @@ export component AppWindow inherits Window {
                     disabled: root.selected < 0 || !root.selected-tracked || root.selected-is-folder;
                     clicked => { root.open-history(); root.close-overlays(); }
                 }
-                MenuRow { label: "文档任务"; clicked => { root.section = 1; root.nav-index = 4; root.close-overlays(); } }
+                MenuRow { label: "文档任务"; clicked => { root.section = 1; root.close-overlays(); } }
                 MenuRow {
                     label: "标签建议";
                     clicked => {
@@ -2450,8 +2512,8 @@ export component AppWindow inherits Window {
         // Windows classic context menu.
         classic-menu := Rectangle {
             visible: root.classic-open && root.page == 0 && root.section == 0;
-            x: root.width - 548px;
-            y: max(8px, min(190px + (root.menu-row + 1) * 40px, root.height - root.classic-menu-height - 8px));
+            x: max(8px, min(root.menu-x, root.width - self.width - 8px));
+            y: max(8px, min(root.menu-y, root.height - root.classic-menu-height - 8px));
             width: 236px;
             height: root.classic-menu-height;
             background: Palette.surface;
@@ -2738,8 +2800,9 @@ export component AppWindow inherits Window {
                             clicked => { root.dismiss-dialog(); }
                         }
                         Btn {
-                            label: "确定";
+                            label: root.name-mode == 1 ? "创建" : (root.name-mode == 2 ? "重命名" : (root.confirm-mode == 1 ? "移入回收站" : (root.confirm-mode == 3 ? "运行" : (root.confirm-mode == 4 ? "下载并安装" : "恢复"))));
                             primary: true;
+                            danger: root.confirm-mode == 1;
                             clicked => { root.confirm-dialog(); }
                         }
                     }

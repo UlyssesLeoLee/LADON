@@ -1,21 +1,25 @@
 // Reusable controls shared by every page. Colours come from theme.slint only.
-import { Palette } from "theme.slint";
+import { Palette, Metrics } from "theme.slint";
 
 export component Btn inherits Rectangle {
     in property <string> label;
     in property <bool> primary: false;
+    // A primary button whose action removes something.
+    in property <bool> danger: false;
     in property <bool> disabled: false;
     in property <bool> small: false;
     callback clicked();
 
     height: root.small ? 28px : 34px;
+    // Keeps its own width in a row that has something else to take the free space.
+    horizontal-stretch: 0;
     // Never narrower than its label.
     min-width: max(root.small ? 56px : 76px, caption.preferred-width + 20px);
     border-radius: 8px;
     border-width: root.primary ? 0px : 1px;
     border-color: Palette.line;
     background: root.disabled ? Palette.line-soft
-        : (root.primary ? (touch.pressed ? Palette.primary-dark : Palette.primary)
+        : (root.primary ? (root.danger ? Palette.danger : touch.pressed || touch.has-hover ? Palette.primary-dark : Palette.primary)
         : (touch.has-hover ? Palette.hover : Palette.surface));
     animate background { duration: 120ms; }
 
@@ -25,7 +29,7 @@ export component Btn inherits Rectangle {
         height: root.height;
         text: root.label;
         font-size: root.small ? 12px : 13px;
-        color: root.disabled ? Palette.header-text : (root.primary ? #ffffff : Palette.text);
+        color: root.disabled ? Palette.disabled-text : (root.primary ? #ffffff : Palette.text);
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -35,6 +39,81 @@ export component Btn inherits Rectangle {
         height: root.height;
         enabled: !root.disabled;
         clicked => { root.clicked(); }
+    }
+}
+
+// A square button with an icon from the Windows icon font. The tip names it, with its shortcut, on hover.
+export component IconBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <string> label;
+    in property <string> tip;
+    in property <bool> active: false;
+    in property <bool> disabled: false;
+    callback clicked();
+
+    width: 32px;
+    height: 30px;
+    border-radius: 6px;
+    background: root.active ? Palette.nav-active : ((touch.has-hover && !root.disabled) ? Palette.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: !root.disabled;
+    accessible-action-default => { if (!root.disabled) { root.clicked(); } }
+
+    Text {
+        x: 0px;
+        width: root.width;
+        height: root.height;
+        text: root.glyph;
+        font-family: Metrics.icon-font;
+        font-size: 14px;
+        color: root.disabled ? Palette.disabled-text : (root.active ? Palette.nav-active-text : Palette.text);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    touch := TouchArea {
+        width: root.width;
+        height: root.height;
+        enabled: !root.disabled;
+        clicked => { root.clicked(); }
+    }
+
+    if root.tip != "" : Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+// A one-line text field with a placeholder and a visible focus ring.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    callback accepted();
+
+    border-radius: 8px;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Palette.focus-ring : Palette.line;
+    background: Palette.surface;
+
+    Text {
+        visible: input.text == "";
+        x: 10px;
+        width: root.width - 20px;
+        height: root.height;
+        text: root.placeholder;
+        font-size: 13px;
+        color: Palette.header-text;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        input := TextInput {
+            font-size: 13px;
+            color: Palette.text;
+            vertical-alignment: center;
+            accepted => { root.accepted(); }
+        }
     }
 }
 
@@ -78,7 +157,7 @@ export component MenuRow inherits Rectangle {
         height: root.height;
         text: root.label;
         font-size: 13px;
-        color: root.disabled ? Palette.header-text : Palette.text;
+        color: root.disabled ? Palette.disabled-text : Palette.text;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -110,29 +189,22 @@ component NavRow inherits Rectangle {
     in property <bool> active: false;
     in property <bool> disabled: false;
     in property <bool> compact: false;
+    in property <bool> hovered: false;
 
     height: 40px;
     border-radius: 11px;
-    background: root.active ? Palette.nav-active : transparent;
+    background: root.active ? Palette.nav-active : ((root.hovered && !root.disabled) ? Palette.hover : transparent);
 
-    Rectangle {
-        visible: root.compact;
-        x: (root.width - 30px) / 2;
-        y: 5px;
-        width: 30px;
-        height: 30px;
-        border-radius: 15px;
-        background: root.active ? Palette.accent : Palette.chip;
-        Text {
-            x: 0px;
-            width: 30px;
-            height: 30px;
-            text: root.glyph;
-            font-size: 12px;
-            color: root.active ? #ffffff : Palette.nav-text;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-        }
+    Text {
+        x: root.compact ? 0px : 12px;
+        width: root.compact ? root.width : 20px;
+        height: root.height;
+        text: root.glyph;
+        font-family: Metrics.icon-font;
+        font-size: 15px;
+        color: root.disabled ? Palette.disabled-text : (root.active ? Palette.nav-active-text : Palette.nav-text);
+        horizontal-alignment: center;
+        vertical-alignment: center;
     }
 
     Rectangle {
@@ -147,13 +219,13 @@ component NavRow inherits Rectangle {
 
     Text {
         visible: !root.compact;
-        x: 14px;
-        width: root.width - 22px;
+        x: 42px;
+        width: root.width - 50px;
         height: root.height;
         text: root.label;
         font-size: 13px;
         font-weight: root.active ? 600 : 400;
-        color: root.disabled ? Palette.header-text : (root.active ? Palette.nav-active-text : Palette.nav-text);
+        color: root.disabled ? Palette.disabled-text : (root.active ? Palette.nav-active-text : Palette.nav-text);
         vertical-alignment: center;
         overflow: elide;
     }
@@ -179,8 +251,9 @@ export component NavList inherits Rectangle {
         glyph: root.glyphs[index];
         compact: !root.expanded;
         active: root.active == index;
-        // 版本历史 is the entry at index 7; it is greyed out until a file with history is open.
-        disabled: index == 7 && !root.history-ok;
+        hovered: touch.has-hover && touch.mouse-y >= self.y && touch.mouse-y < self.y + self.height;
+        // 版本历史 is the entry at index 4; it is greyed out until a file with history is open.
+        disabled: index == 4 && !root.history-ok;
     }
 
     touch := TouchArea {
